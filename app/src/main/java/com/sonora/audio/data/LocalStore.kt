@@ -1,0 +1,413 @@
+package com.sonora.audio.data
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import org.json.JSONObject
+
+/**
+ * Local persistence on framework SQLite (manual-build deviation: Room's
+ * KSP codegen cannot run in this pipeline — same approach as Kharcha
+ * Book and ReportBuddy). Holds favorites, playlists, play history,
+ * queue state and search history. Track rows themselves are rescanned
+ * from MediaStore on every launch; remote tracks (Phase 5) are kept as
+ * JSON payloads so favorites/playlists/queue survive restarts.
+ */
+class LocalStore private constructor(context: Context) :
+    SQLiteOpenHelper(context.applicationContext, "sonora.db", null, 2) {
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE favorites(track_id TEXT PRIMARY KEY, added_at INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE playlists(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, created_at INTEGER NOT NULL)")
+        db.execSQL(
+            "CREATE TABLE playlist_tracks(playlist_id INTEGER NOT NULL, track_id TEXT NOT NULL, position INTEGER NOT NULL," +
+                " PRIMARY KEY(playlist_id, track_id))"
+        )
+        db.execSQL("CREATE TABLE history(id INTEGER PRIMARY KEY AUTOINCREMENT, track_id TEXT NOT NULL, played_at INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE queue_state(id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE search_history(query TEXT PRIMARY KEY, ts INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE track_payloads(track_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+        createV2Tables(db)
+    }
+
+    private fun createV2Tables(db: SQLiteDatabase) {
+        // Phase 6: custom EQ presets. Phase 7: offline cache records.
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS eq_presets(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL," +
+                " bands TEXT NOT NULL, preamp REAL NOT NULL, bass INTEGER NOT NULL, virt INTEGER NOT NULL)"
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS cached_tracks(track_id TEXT PRIMARY KEY, local_path TEXT NOT NULL," +
+                " size_bytes INTEGER NOT NULL, format TEXT NOT NULL, status TEXT NOT NULL," +
+                " progress INTEGER NOT NULL, cached_at INTEGER NOT NULL)"
+        )
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
+        if (old < 2) createV2Tables(db)
+    }
+
+    // ---------- track payloads (remote tracks + safety net) ----------
+
+    fun saveTrackPayload(track: AudioTrack) {
+        if (track.sourceType == SourceTypes.LOCAL) return
+        val json = JSONObject().apply {
+            put("id", track.id); put("sourceType", track.sourceType); put("title", track.title)
+            put("artist", track.artist); put("album", track.album); put("albumArtist", track.albumArtist)
+            put("durationMs", track.durationMs); put("mediaUri", track.mediaUri)
+            put("artworkUri", track.artworkUri ?: JSONObject.NULL); put("mimeType", track.mimeType ?: JSONObject.NULL)
+            put("bitrateKbps", track.bitrateKbps); put("sampleRateHz", track.sampleRateHz)
+            put("bitDepth", track.bitDepth); put("dateAddedSec", track.dateAddedSec)
+            put("folderPath", track.folderPath); put("attribution", track.attribution ?: JSONObject.NULL)
+            put("isCacheable", track.isCacheable); put("albumId", track.albumId)
+            put("albumKey", track.albumKey)
+            put("hiResFlac", track.hiResFlac)
+            put("releaseYear", track.releaseYear)
+        }
+        val cv = ContentValues().apply {
+            put("track_id", track.id); put("payload", json.toString())
+        }
+        writableDatabase.insertWithOnConflict("track_payloads", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun trackPayload(id: String): AudioTrack? {
+        readableDatabase.query("track_payloads", arrayOf("payload"), "track_id=?", arrayOf(id), null, null, null)
+            .use { c ->
+                if (!c.moveToFirst()) return null
+                return try {
+                    val j = JSONObject(c.getString(0))
+                    AudioTrack(
+                        id = j.getString("id"), sourceType = j.optString("sourceType", SourceTypes.LOCAL),
+                        title = j.optString("title"), artist = j.optString("artist"),
+                        album = j.optString("album"), albumArtist = j.optString("albumArtist"),
+                        durationMs = j.optLong("durationMs"), mediaUri = j.optString("mediaUri"),
+                        artworkUri = if (j.isNull("artworkUri")) null else j.optString("artworkUri"),
+                        mimeType = if (j.isNull("mimeType")) null else j.optString("mimeType"),
+                        bitrateKbps = j.optInt("bitrateKbps"), sampleRateHz = j.optInt("sampleRateHz"),
+                        bitDepth = j.optInt("bitDepth"), dateAddedSec = j.optLong("dateAddedSec"),
+                        folderPath = j.optString("folderPath"),
+                        attribution = if (j.isNull("attribution")) null else j.optString("attribution"),
+                        isCacheable = j.optBoolean("isCacheable"), albumId = j.optLong("albumId"),
+                        albumKey = j.optString("albumKey"),
+                        hiResFlac = j.optBoolean("hiResFlac"),
+                        releaseYear = j.optInt("releaseYear"),
+                    )
+                } catch (_: Throwable) { null }
+            }
+    }
+
+    // ---------- favorites ----------
+
+    fun favoriteIds(): Set<String> {
+        // LinkedHashSet: preserves the query's added_at DESC order
+        // (most-recently-liked first) for ordered consumers like the
+        // Home "Liked Songs" rail — a plain HashSet silently lost it.
+        val out = LinkedHashSet<String>()
+        readableDatabase.query("favorites", arrayOf("track_id"), null, null, null, null, "added_at DESC")
+            .use { c -> while (c.moveToNext()) out += c.getString(0) }
+        return out
+    }
+
+    fun isFavorite(id: String): Boolean =
+        readableDatabase.query("favorites", arrayOf("track_id"), "track_id=?", arrayOf(id), null, null, null)
+            .use { it.moveToFirst() }
+
+    fun setFavorite(track: AudioTrack, fav: Boolean) {
+        if (fav) {
+            saveTrackPayload(track)
+            val cv = ContentValues().apply {
+                put("track_id", track.id); put("added_at", System.currentTimeMillis())
+            }
+            writableDatabase.insertWithOnConflict("favorites", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        } else {
+            writableDatabase.delete("favorites", "track_id=?", arrayOf(track.id))
+        }
+    }
+
+    // ---------- playlists ----------
+
+    fun playlists(): List<PlaylistInfo> {
+        // v1.1.9 (user order): the user's playlists list A→Z by
+        // name (case-insensitive) — sorted HERE, at the single store
+        // read every listing uses (Home "Your playlists", Library
+        // Playlists, Add-to-Playlist rows), so the ordering is
+        // identical everywhere. Playlist CONTENTS keep their own
+        // order; only the list of playlists is alphabetical.
+        val out = ArrayList<PlaylistInfo>()
+        val sql = "SELECT p.id, p.name, p.created_at, (SELECT COUNT(*) FROM playlist_tracks t WHERE t.playlist_id=p.id)" +
+            " FROM playlists p ORDER BY p.name COLLATE NOCASE ASC, p.id ASC"
+        readableDatabase.rawQuery(sql, null).use { c ->
+            while (c.moveToNext()) out += PlaylistInfo(c.getLong(0), c.getString(1), c.getInt(3), c.getLong(2))
+        }
+        return out
+    }
+
+    /** v1.1.9: rename in place — the one record every listing reads. */
+    fun renamePlaylist(id: Long, name: String) {
+        val cv = ContentValues().apply { put("name", name) }
+        writableDatabase.update("playlists", cv, "id=?", arrayOf(id.toString()))
+    }
+
+    fun createPlaylist(name: String): Long {
+        val cv = ContentValues().apply {
+            put("name", name); put("created_at", System.currentTimeMillis())
+        }
+        return writableDatabase.insert("playlists", null, cv)
+    }
+
+    fun deletePlaylist(id: Long) {
+        // v1.1.9 (AUDIT P2-1): one transaction — a process death
+        // between the two deletes used to leave orphaned rows.
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("playlist_tracks", "playlist_id=?", arrayOf(id.toString()))
+            db.delete("playlists", "id=?", arrayOf(id.toString()))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /**
+     * v1.1.9 (AUDIT P2-1): create + initial population as ONE
+     * transaction, so a playlist is never born half-populated (the
+     * Add-to-Playlist create flow and the queue "Save as playlist"
+     * flow previously ran create and each add as separate writes).
+     * Returns the new playlist id, or -1 on failure.
+     */
+    fun createPlaylistWithTracks(name: String, tracks: List<AudioTrack>): Long {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val cv = ContentValues().apply {
+                put("name", name); put("created_at", System.currentTimeMillis())
+            }
+            val id = db.insert("playlists", null, cv)
+            if (id < 0) return -1
+            tracks.forEachIndexed { index, track ->
+                saveTrackPayload(track)
+                val row = ContentValues().apply {
+                    put("playlist_id", id); put("track_id", track.id); put("position", index)
+                }
+                db.insertWithOnConflict("playlist_tracks", null, row, SQLiteDatabase.CONFLICT_IGNORE)
+            }
+            db.setTransactionSuccessful()
+            return id
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun playlistTrackIds(playlistId: Long): List<String> {
+        val out = ArrayList<String>()
+        readableDatabase.query(
+            "playlist_tracks", arrayOf("track_id"), "playlist_id=?",
+            arrayOf(playlistId.toString()), null, null, "position ASC",
+        ).use { c -> while (c.moveToNext()) out += c.getString(0) }
+        return out
+    }
+
+    fun addToPlaylist(playlistId: Long, track: AudioTrack) {
+        saveTrackPayload(track)
+        val pos = readableDatabase.query(
+            "playlist_tracks", arrayOf("COALESCE(MAX(position),-1)"), "playlist_id=?",
+            arrayOf(playlistId.toString()), null, null, null,
+        ).use { c -> if (c.moveToFirst()) c.getInt(0) + 1 else 0 }
+        val cv = ContentValues().apply {
+            put("playlist_id", playlistId); put("track_id", track.id); put("position", pos)
+        }
+        writableDatabase.insertWithOnConflict("playlist_tracks", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+    }
+
+    fun removeFromPlaylist(playlistId: Long, trackId: String) {
+        writableDatabase.delete(
+            "playlist_tracks", "playlist_id=? AND track_id=?",
+            arrayOf(playlistId.toString(), trackId),
+        )
+    }
+
+    // ---------- history ----------
+
+    fun recordPlay(track: AudioTrack) {
+        saveTrackPayload(track)
+        val cv = ContentValues().apply {
+            put("track_id", track.id); put("played_at", System.currentTimeMillis())
+        }
+        writableDatabase.insert("history", null, cv)
+    }
+
+    /** Recently played track ids, most recent first, de-duplicated. */
+    fun recentTrackIds(limit: Int = 30): List<String> {
+        val out = ArrayList<String>()
+        readableDatabase.query("history", arrayOf("track_id"), null, null, null, null, "played_at DESC")
+            .use { c ->
+                val seen = HashSet<String>()
+                while (c.moveToNext() && out.size < limit) {
+                    val id = c.getString(0)
+                    if (seen.add(id)) out += id
+                }
+            }
+        return out
+    }
+
+    /** Most played track ids with their play counts, highest first. */
+    fun mostPlayed(limit: Int = 30): List<Pair<String, Int>> {
+        val out = ArrayList<Pair<String, Int>>()
+        readableDatabase.rawQuery(
+            "SELECT track_id, COUNT(*) AS n FROM history GROUP BY track_id ORDER BY n DESC LIMIT ?",
+            arrayOf(limit.toString()),
+        ).use { c -> while (c.moveToNext()) out += c.getString(0) to c.getInt(1) }
+        return out
+    }
+
+    fun clearHistory() {
+        writableDatabase.delete("history", null, null)
+    }
+
+    // ---------- queue ----------
+
+    fun saveQueue(payload: String) {
+        val cv = ContentValues().apply { put("id", 1); put("payload", payload) }
+        writableDatabase.insertWithOnConflict("queue_state", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun queuePayload(): String? =
+        readableDatabase.query("queue_state", arrayOf("payload"), "id=1", null, null, null, null)
+            .use { c -> if (c.moveToFirst()) c.getString(0) else null }
+
+    fun clearQueue() {
+        writableDatabase.delete("queue_state", null, null)
+    }
+
+    // ---------- search history ----------
+
+    fun recentSearches(limit: Int = 10): List<String> {
+        val out = ArrayList<String>()
+        readableDatabase.query("search_history", arrayOf("query"), null, null, null, null, "ts DESC")
+            .use { c -> while (c.moveToNext() && out.size < limit) out += c.getString(0) }
+        return out
+    }
+
+    fun recordSearch(query: String) {
+        val q = query.trim()
+        if (q.isEmpty()) return
+        val cv = ContentValues().apply {
+            put("query", q); put("ts", System.currentTimeMillis())
+        }
+        writableDatabase.insertWithOnConflict("search_history", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun clearSearchHistory() {
+        writableDatabase.delete("search_history", null, null)
+    }
+
+    /** Favorite by bare id (backup import — the track object may not be loaded). */
+    fun setFavoriteById(id: String, fav: Boolean) {
+        if (fav) {
+            val cv = ContentValues().apply {
+                put("track_id", id); put("added_at", System.currentTimeMillis())
+            }
+            writableDatabase.insertWithOnConflict("favorites", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        } else {
+            writableDatabase.delete("favorites", "track_id=?", arrayOf(id))
+        }
+    }
+
+    // ---------- EQ presets (Phase 6, custom) ----------
+
+    fun customEqPresets(): List<EqPreset> {
+        val out = ArrayList<EqPreset>()
+        readableDatabase.query("eq_presets", null, null, null, null, null, "name ASC").use { c ->
+            while (c.moveToNext()) {
+                val bands = c.getString(2).split(",").mapNotNull { it.toFloatOrNull() }.toMutableList()
+                while (bands.size < 10) bands += 0f
+                out += EqPreset(
+                    id = c.getLong(0), name = c.getString(1), isBuiltIn = false,
+                    bandGainsDb = bands.take(10), preampDb = c.getDouble(3).toFloat(),
+                    bassBoost = c.getInt(4), virtualizer = c.getInt(5),
+                )
+            }
+        }
+        return out
+    }
+
+    fun saveCustomEqPreset(preset: EqPreset): Long {
+        val cv = ContentValues().apply {
+            put("name", preset.name)
+            put("bands", preset.bandGainsDb.joinToString(",") { it.toString() })
+            put("preamp", preset.preampDb.toDouble())
+            put("bass", preset.bassBoost)
+            put("virt", preset.virtualizer)
+        }
+        // Same name overwrites — presets are identified by name in the UI.
+        val existing = customEqPresets().firstOrNull { it.name.equals(preset.name, ignoreCase = true) }
+        return if (existing != null) {
+            writableDatabase.update("eq_presets", cv, "id=?", arrayOf(existing.id.toString()))
+            existing.id
+        } else {
+            writableDatabase.insert("eq_presets", null, cv)
+        }
+    }
+
+    fun deleteCustomEqPreset(id: Long) {
+        writableDatabase.delete("eq_presets", "id=?", arrayOf(id.toString()))
+    }
+
+    // ---------- offline cache records (Phase 7) ----------
+
+    fun upsertCached(info: CachedTrackInfo) {
+        val cv = ContentValues().apply {
+            put("track_id", info.trackId); put("local_path", info.localPath)
+            put("size_bytes", info.sizeBytes); put("format", info.format)
+            put("status", info.status); put("progress", info.progress)
+            put("cached_at", info.cachedAt)
+        }
+        writableDatabase.insertWithOnConflict("cached_tracks", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun cachedTracks(): List<CachedTrackInfo> {
+        val out = ArrayList<CachedTrackInfo>()
+        readableDatabase.query("cached_tracks", null, null, null, null, null, "cached_at DESC").use { c ->
+            while (c.moveToNext()) {
+                out += CachedTrackInfo(
+                    trackId = c.getString(0), localPath = c.getString(1), sizeBytes = c.getLong(2),
+                    format = c.getString(3), status = c.getString(4), progress = c.getInt(5),
+                    cachedAt = c.getLong(6),
+                )
+            }
+        }
+        return out
+    }
+
+    fun cachedTrack(trackId: String): CachedTrackInfo? {
+        // v1.1.9 (AUDIT P1-8): targeted single-row query — this used
+        // to materialise the WHOLE cached_tracks table (plus a file
+        // check per row in callers) for every media item built.
+        readableDatabase.query(
+            "cached_tracks", null, "track_id=? LIMIT 1", arrayOf(trackId), null, null, null,
+        ).use { c ->
+            if (!c.moveToFirst()) return null
+            return CachedTrackInfo(
+                trackId = c.getString(0), localPath = c.getString(1), sizeBytes = c.getLong(2),
+                format = c.getString(3), status = c.getString(4), progress = c.getInt(5),
+                cachedAt = c.getLong(6),
+            )
+        }
+    }
+
+    fun deleteCached(trackId: String) {
+        writableDatabase.delete("cached_tracks", "track_id=?", arrayOf(trackId))
+    }
+
+    fun clearCached() {
+        writableDatabase.delete("cached_tracks", null, null)
+    }
+
+    companion object {
+        @Volatile private var instance: LocalStore? = null
+        fun get(context: Context): LocalStore =
+            instance ?: synchronized(this) { instance ?: LocalStore(context).also { instance = it } }
+    }
+}

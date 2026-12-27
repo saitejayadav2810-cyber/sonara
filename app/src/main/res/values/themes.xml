@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Base (light) window: matches the Light theme background so no
+         dark frame shows around light UI (item 16). The dark variant
+         lives in values-night/themes.xml and follows the SYSTEM mode;
+         app-forced modes are covered because every full screen paints
+         its own themed background. -->
+    <style name="Theme.Sonora" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#F8F9FA</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>

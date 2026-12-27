@@ -1,0 +1,23 @@
+# Gradle / Android build outputs
+.gradle/
+build/
+*/build/
+out/
+
+# Local configuration — NEVER commit (holds API keys + sdk.dir)
+local.properties
+
+# IDE
+.idea/
+*.iml
+.project
+.classpath
+.settings/
+
+# OS
+.DS_Store
+
+# Signing
+*.jks
+*.keystore
+keystore.properties

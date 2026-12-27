@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- I4 'Waveform' adaptive-icon background: the master's near-black. -->
+    <color name="ic_launcher_background">#FF100E0F</color>
+</resources>

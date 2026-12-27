@@ -222,6 +222,14 @@ private fun OfflineTab(ui: SonoraUi) {
         )
         return
     }
+    val downloading = remember(records) {
+        records.filter { it.status == com.sonora.audio.data.CachedTrackInfo.STATUS_DOWNLOADING }
+    }
+    val downloadingTracks by produceState<Map<String, AudioTrack>>(emptyMap(), downloading) {
+        value = withContext(Dispatchers.IO) {
+            ui.resolve(downloading.map { it.trackId }).associateBy { it.id }
+        }
+    }
     LazyColumn(Modifier.fillMaxSize(), state = listState) {
         item {
             Row(
@@ -236,14 +244,6 @@ private fun OfflineTab(ui: SonoraUi) {
                 TextButton(onClick = { ui.cache.clearAll(); ui.onChanged() }) {
                     Text("Clear all", color = So.Error)
                 }
-            }
-        }
-        val downloading = remember(records) {
-            records.filter { it.status == com.sonora.audio.data.CachedTrackInfo.STATUS_DOWNLOADING }
-        }
-        val downloadingTracks by produceState<Map<String, AudioTrack>>(emptyMap(), downloading) {
-            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                ui.resolve(downloading.map { it.trackId }).associateBy { it.id }
             }
         }
         downloading.forEach { rec ->

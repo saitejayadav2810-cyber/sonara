@@ -10,6 +10,8 @@ import com.sonora.audio.data.SonoraLogic
 import com.sonora.audio.data.SourceTypes
 import java.net.URLEncoder
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -171,9 +173,9 @@ class AudiusSource(private val settings: SettingsStore) : MusicSource {
         val ids = (0 until minOf(contents.length(), 30)).mapNotNull { i ->
             contents.optJSONObject(i)?.optString("track_id")?.takeIf { it.isNotBlank() }
         }
-        kotlinx.coroutines.supervisorScope {
+        supervisorScope {
             ids.map { trackId ->
-                kotlinx.coroutines.async {
+                async {
                     val trackRoot = getJson("/v1/tracks/$trackId?app_name=${appName()}")
                     trackRoot?.optJSONObject("data")?.let { mapTrack(it) }
                 }

@@ -3493,6 +3493,53 @@ class SonoraLogicTest {
         assertEquals("Peddi", byYear[0].second[0].name)
     }
 
+    @Test fun movieGroup_compilationPosterYearSeed_notInherited() {
+        // v1.1.41 screenshot bug: compilation album songs carry
+        // (From "Peddi") titles; poster/year/seed must come from
+        // the real Peddi album track, not the compilation.
+        val comp = movieSong(
+            "1", "Chikiri Chikiri (From \"Peddi\")",
+            "Prema Kavithalu 2026 Valentines Day Special", year = 2026,
+        ).copy(artworkUri = "https://img/prema.jpg",
+            albumKey = "saavn_album_comp")
+        val real = movieSong(
+            "2", "Mass Song (From \"Peddi\")", "Peddi", year = 2026,
+            durationMs = 220_000,
+        ).copy(artworkUri = "https://img/peddi.jpg",
+            albumKey = "saavn_album_peddi")
+        val old = movieSong(
+            "3", "Fear Song (From \"Devara Part 1\")",
+            "Prema Kavithalu 2026 Valentines Day Special", year = 2026,
+            durationMs = 230_000,
+        ).copy(artworkUri = "https://img/prema.jpg",
+            albumKey = "saavn_album_comp")
+        val groups = SonoraLogic.groupMovieSongs(
+            listOf(comp, real, old), "Telugu",
+        ).filter { !it.card.isPrivate }
+        val peddi = groups.first { it.card.name == "Peddi" }
+        assertEquals("https://img/peddi.jpg", peddi.card.artworkUri)
+        assertEquals("saavn_album_peddi", peddi.card.seedAlbumKey)
+        // Compilation-only movie: no poster, no seed, year unknown
+        // (never the compilation's 2026).
+        val devara = groups.first { it.card.name == "Devara Part 1" }
+        assertEquals(null, devara.card.artworkUri)
+        assertEquals("", devara.card.seedAlbumKey)
+        assertEquals(0, devara.card.year)
+    }
+
+    @Test fun movieGroup_sharedPosterAcrossMovies_stripped() {
+        fun s(id: String, movie: String) = movieSong(
+            id, "Hit $id (From \"$movie\")", "Some Album $id",
+            durationMs = 200_000L + id.toLong() * 10_000,
+        ).copy(artworkUri = "https://img/shared.jpg")
+        val groups = SonoraLogic.groupMovieSongs(
+            listOf(s("1", "Alpha"), s("2", "Beta"), s("3", "Gamma")),
+            "Telugu",
+        ).filter { !it.card.isPrivate }
+        assertEquals(3, groups.size)
+        assertTrue(groups.all { it.card.artworkUri == null })
+    }
+
     @Test fun movieNormalize_entitiesAndSuffixes() {
         assertEquals("The Paradise", SonoraLogic.normalizeMovieName("The Paradise (Telugu)"))
         assertEquals("Peddi", SonoraLogic.normalizeMovieName("Peddi - Telugu"))

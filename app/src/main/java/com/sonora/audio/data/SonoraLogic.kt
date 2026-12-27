@@ -1532,18 +1532,56 @@ object SonoraLogic {
             isPrivate: Boolean,
         ): MovieGroup {
             val unique = dedupeSongs(songs)
-            val seed = unique.firstOrNull { it.albumKey.isNotBlank() }
-                ?.albumKey.orEmpty()
-            val poster = unique.firstOrNull { it.artworkUri != null }
+            // v1.1.41 poster/year/count fix (user screenshot 27 Dec
+            // 2026): compilation albums ("Prema Kavithalu 2026
+            // Valentines Day Special") carry songs whose titles say
+            // (From "Peddi"), so the group is Peddi but the first
+            // track's artwork/seed/year are the COMPILATION's —
+            // Peddi, Devara Part 1 and Andhra King Taluka all showed
+            // the Prema Kavithalu poster, year 2026 and 20 songs
+            // (the compilation's size). Rank tracks by how directly
+            // their album belongs to this movie and take poster,
+            // seed and year only from trusted ranks; compilation
+            // artwork is never a movie poster (null -> placeholder).
+            fun rank(t: AudioTrack): Int {
+                if (isPrivate) return 0
+                val albumKey = movieNameKey(t.album)
+                return when {
+                    albumKey.isNotBlank() &&
+                        albumKey == movieNameKey(name) -> 0
+                    isCompilationAlbumName(t.album) -> 3
+                    albumKey == movieNameKey(songBaseTitle(t.title)) -> 2
+                    else -> 1
+                }
+            }
+            val ranked = unique.sortedBy { rank(it) }
+            val trusted = ranked.filter { rank(it) < 3 }
+            val poster = trusted.firstOrNull { it.artworkUri != null }
                 ?.artworkUri
+            // Seed album drives count-raising and album detail, so
+            // only an album actually named for this movie may seed
+            // (private: the single's own album).
+            val seed = ranked.firstOrNull {
+                it.albumKey.isNotBlank() && (isPrivate || rank(it) == 0)
+            }?.albumKey.orEmpty()
+            // Year: most common among trusted tracks (ties: oldest),
+            // never the max — a 2026 compilation re-release must not
+            // re-date a 2024 movie. Compilation-only groups: unknown.
+            val year = trusted.map { it.releaseYear }.filter { it > 0 }
+                .groupingBy { it }.eachCount().entries
+                .sortedWith(
+                    compareByDescending<Map.Entry<Int, Int>> { it.value }
+                        .thenBy { it.key },
+                ).firstOrNull()?.key ?: 0
             return MovieGroup(
                 AlbumInfo(
                     key = key, name = name,
-                    artist = unique.firstOrNull()?.artist ?: "Unknown Artist",
+                    artist = trusted.firstOrNull()?.artist
+                        ?: unique.firstOrNull()?.artist ?: "Unknown Artist",
                     artworkUri = poster,
                     trackCount = maxOf(1, unique.size),
                     sourceType = SourceTypes.SAAVN,
-                    year = unique.maxOfOrNull { it.releaseYear } ?: 0,
+                    year = year,
                     language = languageLabel,
                     isPrivate = isPrivate, seedAlbumKey = seed,
                 ),
@@ -1568,7 +1606,24 @@ object SonoraLogic {
                 if (it.card.year > 0) it.card.year else -1
             },
         )
-        return movieGroups + privateGroups
+        // v1.1.41: an artwork or seed album shared by 3+ different
+        // movies is a compilation in disguise, whatever its name —
+        // strip it so no two unrelated movies share a poster.
+        val posterUse = movieGroups.mapNotNull { it.card.artworkUri }
+            .groupingBy { it }.eachCount()
+        val seedUse = movieGroups.map { it.card.seedAlbumKey }
+            .filter { it.isNotBlank() }.groupingBy { it }.eachCount()
+        val cleaned = movieGroups.map { g ->
+            var c = g.card
+            if ((posterUse[c.artworkUri] ?: 0) >= 3) {
+                c = c.copy(artworkUri = null)
+            }
+            if ((seedUse[c.seedAlbumKey] ?: 0) >= 3) {
+                c = c.copy(seedAlbumKey = "")
+            }
+            if (c == g.card) g else g.copy(card = c)
+        }
+        return cleaned + privateGroups
     }
 
     /** True when a card may show: real count, not a compilation. */

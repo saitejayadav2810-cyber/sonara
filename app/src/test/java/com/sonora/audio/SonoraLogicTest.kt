@@ -3502,4 +3502,17 @@ class SonoraLogicTest {
             SonoraLogic.movieNameKey("Ranabaali - Telugu"),
         )
     }
+
+    @Test fun effectivePlayerRepeatMode_singleModeNeverPushesRepeatAll() {
+        // In single-item mode (crossfade ON / gapless OFF), pushing REPEAT_MODE_ALL (2)
+        // makes ExoPlayer loop the single item forever instead of emitting STATE_ENDED.
+        assertEquals(0, SonoraLogic.effectivePlayerRepeatMode(repeatMode = 0, loopContext = true, singleMode = true))
+        assertEquals(0, SonoraLogic.effectivePlayerRepeatMode(repeatMode = 2, loopContext = true, singleMode = true))
+        assertEquals(0, SonoraLogic.effectivePlayerRepeatMode(repeatMode = 2, loopContext = false, singleMode = true))
+        // REPEAT_MODE_ONE (1) still repeats the single track.
+        assertEquals(1, SonoraLogic.effectivePlayerRepeatMode(repeatMode = 1, loopContext = true, singleMode = true))
+        // In multi-item (gapless) mode, loopContext pushes REPEAT_MODE_ALL (2) as before.
+        assertEquals(2, SonoraLogic.effectivePlayerRepeatMode(repeatMode = 0, loopContext = true, singleMode = false))
+        assertEquals(0, SonoraLogic.effectivePlayerRepeatMode(repeatMode = 0, loopContext = false, singleMode = false))
+    }
 }

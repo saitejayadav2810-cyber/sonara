@@ -286,11 +286,10 @@ private fun MainActivity.SonoraRoot(container: AppContainer) {
                 return@launch
             }
             store.saveQueue(SonoraLogic.serializeQueue(q.map { it.id }, idx, pos))
-            q.forEach { track ->
-                if (savedPayloadUris[track.id] != track.mediaUri) {
-                    store.saveTrackPayload(track)
-                    savedPayloadUris[track.id] = track.mediaUri
-                }
+            val toSave = q.filter { savedPayloadUris[it.id] != it.mediaUri }
+            if (toSave.isNotEmpty()) {
+                store.saveTrackPayloads(toSave)
+                toSave.forEach { savedPayloadUris[it.id] = it.mediaUri }
             }
         }
     }
@@ -647,7 +646,11 @@ private fun MainActivity.SonoraRoot(container: AppContainer) {
             }
         }
 
-        val favorites = remember(version) { store.favoriteIds() }
+        val favorites by androidx.compose.runtime.produceState<Set<String>>(
+            initialValue = emptySet(), version,
+        ) {
+            value = withContext(Dispatchers.IO) { store.favoriteIds() }
+        }
 
         val ui = remember(localTracks, favorites, version, scanning) {
             SonoraUi(
@@ -1114,10 +1117,20 @@ private fun MainActivity.SonoraRoot(container: AppContainer) {
                                 onBack = { popPage() },
                             )
                             is SonoraLogic.NavPage.Playlist -> {
-                                val playlist = remember(version, page.playlistId) {
-                                    store.playlists().firstOrNull { it.id == page.playlistId }
+                                val playlistState by androidx.compose.runtime.produceState<Triple<Boolean, com.sonora.audio.data.PlaylistInfo?, List<AudioTrack>>>(
+                                    initialValue = Triple(false, null, emptyList()),
+                                    version, page.playlistId, localTracks,
+                                ) {
+                                    value = withContext(Dispatchers.IO) {
+                                        val pl = store.playlists().firstOrNull { it.id == page.playlistId }
+                                        val tr = if (pl != null) ui.resolve(store.playlistTrackIds(pl.id)) else emptyList()
+                                        Triple(true, pl, tr)
+                                    }
                                 }
-                                if (playlist == null) {
+                                val (loaded, playlist, playlistTracks) = playlistState
+                                if (!loaded) {
+                                    ShimmerList(4)
+                                } else if (playlist == null) {
                                     EmptyErrorState(
                                         title = "Playlist not found",
                                         message = "This playlist no longer exists.",
@@ -1128,7 +1141,7 @@ private fun MainActivity.SonoraRoot(container: AppContainer) {
                                     PlaylistDetailScreen(
                                         ui = ui,
                                         playlist = playlist,
-                                        tracks = ui.resolve(store.playlistTrackIds(playlist.id)),
+                                        tracks = playlistTracks,
                                         onBack = { popPage() },
                                     )
                                 }

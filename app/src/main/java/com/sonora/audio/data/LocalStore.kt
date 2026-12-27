@@ -15,7 +15,12 @@ import org.json.JSONObject
  * JSON payloads so favorites/playlists/queue survive restarts.
  */
 class LocalStore private constructor(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "sonora.db", null, 2) {
+    SQLiteOpenHelper(context.applicationContext, "sonora.db", null, 3) {
+
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.enableWriteAheadLogging()
+    }
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE favorites(track_id TEXT PRIMARY KEY, added_at INTEGER NOT NULL)")
@@ -29,6 +34,7 @@ class LocalStore private constructor(context: Context) :
         db.execSQL("CREATE TABLE search_history(query TEXT PRIMARY KEY, ts INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE track_payloads(track_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
         createV2Tables(db)
+        createV3Indexes(db)
     }
 
     private fun createV2Tables(db: SQLiteDatabase) {
@@ -44,14 +50,19 @@ class LocalStore private constructor(context: Context) :
         )
     }
 
+    private fun createV3Indexes(db: SQLiteDatabase) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_history_played_at ON history(played_at DESC)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_playlist_tracks_pid ON playlist_tracks(playlist_id, position)")
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
         if (old < 2) createV2Tables(db)
+        if (old < 3) createV3Indexes(db)
     }
 
     // ---------- track payloads (remote tracks + safety net) ----------
 
-    fun saveTrackPayload(track: AudioTrack) {
-        if (track.sourceType == SourceTypes.LOCAL) return
+    private fun trackPayloadValues(track: AudioTrack): ContentValues {
         val json = JSONObject().apply {
             put("id", track.id); put("sourceType", track.sourceType); put("title", track.title)
             put("artist", track.artist); put("album", track.album); put("albumArtist", track.albumArtist)
@@ -65,10 +76,30 @@ class LocalStore private constructor(context: Context) :
             put("hiResFlac", track.hiResFlac)
             put("releaseYear", track.releaseYear)
         }
-        val cv = ContentValues().apply {
+        return ContentValues().apply {
             put("track_id", track.id); put("payload", json.toString())
         }
-        writableDatabase.insertWithOnConflict("track_payloads", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun saveTrackPayload(track: AudioTrack) {
+        if (track.sourceType == SourceTypes.LOCAL) return
+        writableDatabase.insertWithOnConflict("track_payloads", null, trackPayloadValues(track), SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    /** Batch-saves remote track payloads in a single transaction to avoid per-row fsync stalls. */
+    fun saveTrackPayloads(tracks: List<AudioTrack>) {
+        val remote = tracks.filter { it.sourceType != SourceTypes.LOCAL }
+        if (remote.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            for (track in remote) {
+                db.insertWithOnConflict("track_payloads", null, trackPayloadValues(track), SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     fun trackPayload(id: String): AudioTrack? {
@@ -235,20 +266,27 @@ class LocalStore private constructor(context: Context) :
         val cv = ContentValues().apply {
             put("track_id", track.id); put("played_at", System.currentTimeMillis())
         }
-        writableDatabase.insert("history", null, cv)
+        val db = writableDatabase
+        db.insert("history", null, cv)
+        // Keep history bounded so queries and DB size stay flat.
+        db.execSQL(
+            "DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY played_at DESC LIMIT 500)",
+        )
     }
 
     /** Recently played track ids, most recent first, de-duplicated. */
     fun recentTrackIds(limit: Int = 30): List<String> {
         val out = ArrayList<String>()
-        readableDatabase.query("history", arrayOf("track_id"), null, null, null, null, "played_at DESC")
-            .use { c ->
-                val seen = HashSet<String>()
-                while (c.moveToNext() && out.size < limit) {
-                    val id = c.getString(0)
-                    if (seen.add(id)) out += id
-                }
+        readableDatabase.query(
+            "history", arrayOf("track_id"), null, null, null, null,
+            "played_at DESC", (limit * 5).coerceAtLeast(50).toString(),
+        ).use { c ->
+            val seen = HashSet<String>()
+            while (c.moveToNext() && out.size < limit) {
+                val id = c.getString(0)
+                if (seen.add(id)) out += id
             }
+        }
         return out
     }
 

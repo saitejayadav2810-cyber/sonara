@@ -18,14 +18,14 @@ fun sonoraKey(name: String, default: String = ""): String =
 
 android {
     namespace = "com.sonora.audio"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.sonora.audio"
         minSdk = 26
         targetSdk = 34
-        versionCode = 23
-        versionName = "1.1.21"
+        versionCode = 39
+        versionName = "1.1.37"
 
         buildConfigField("String", "JAMENDO_CLIENT_ID", "\"${sonoraKey("JAMENDO_CLIENT_ID")}\"")
         buildConfigField("String", "AUDIUS_APP_NAME", "\"${sonoraKey("AUDIUS_APP_NAME", "SonoraAudio")}\"")

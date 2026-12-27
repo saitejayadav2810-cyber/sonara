@@ -1242,6 +1242,24 @@ object SonoraLogic {
         if (loopContext && repeatMode == 0) 2 else repeatMode
 
     /**
+     * Player repeat mode to push to ExoPlayer. In single-item mode
+     * (crossfade ON or gapless OFF), ExoPlayer holds only ONE item, so
+     * pushing REPEAT_MODE_ALL (2) makes ExoPlayer loop that single song
+     * forever without emitting STATE_ENDED. In single-item mode only
+     * REPEAT_MODE_ONE (1) is pushed; otherwise OFF (0) lets STATE_ENDED
+     * fire so PlayerController.advanceSingle() advances the playlist.
+     */
+    fun effectivePlayerRepeatMode(
+        repeatMode: Int,
+        loopContext: Boolean,
+        singleMode: Boolean,
+    ): Int = if (singleMode) {
+        if (repeatMode == REPEAT_MODE_ONE) REPEAT_MODE_ONE else 0
+    } else {
+        effectiveRepeatMode(repeatMode, loopContext)
+    }
+
+    /**
      * Upcoming indices in play order from [current], honouring the
      * manual queue block (already inserted right after current in
      * the queue itself) and the loop wrap. Queue-sheet display.

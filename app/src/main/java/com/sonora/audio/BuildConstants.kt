@@ -4,6 +4,6 @@ package com.sonora.audio
 object BuildConstants {
     const val JAMENDO_CLIENT_ID: String = ""
     const val AUDIUS_APP_NAME: String = "SonoraAudio"
-    const val VERSION_NAME: String = "1.1.36"
-    const val VERSION_CODE: Int = 38
+    const val VERSION_NAME: String = "1.1.37"
+    const val VERSION_CODE: Int = 39
 }

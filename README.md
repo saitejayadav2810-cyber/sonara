@@ -1821,7 +1821,19 @@ APKs are debug-signed with the same signer across versions, so a newer
 APK installs over an older one; installing an older version over a
 newer one may need an uninstall first, which clears app data.
 
-## Latest build — v1.1.36 (versionCode 38) fix points
+## Latest build — v1.1.37 (versionCode 39) fix points
+
+- **Movie-list scroll position preserved:** Hoisted `moviesGridState` in `HomeFeedState` so opening a movie and returning keeps your scroll position.
+- **Playlist single-song loop fixed:** `SonoraLogic.effectivePlayerRepeatMode` keeps ExoPlayer in `REPEAT_MODE_OFF` during single-item mode (crossfade ON / gapless OFF) so `STATE_ENDED` fires and advances to the next track.
+- **Faster response & ANR/Wait fix:**
+  - `PlayerController.setSingleItemAndPlay` starts playback immediately when a stream URL is present and refreshes stale links in the background.
+  - Enabled SQLite WAL mode, added DB v3 indexes (`history(played_at DESC)`, `playlist_tracks(playlist_id, position)`), bounded `history` to 500 rows, and batched queue payload writes in one transaction (`saveTrackPayloads`).
+  - Moved synchronous `favoriteIds()` and `playlists()` / `playlistTrackIds()` reads off the main thread onto `Dispatchers.IO`.
+  - Shared `Http.client` connection pool in `CacheManager`.
+- **Gradle sync:** Updated `app/build.gradle.kts` to `compileSdk = 36`, `versionCode = 39`, `versionName = "1.1.37"` and `kotlin = "2.2.10"`.
+- **261/261 unit tests passing** (`./gradlew testDebugUnitTest`).
+
+### Previous build — v1.1.36 (versionCode 38) fix points
 
 - Movies rebuilt song-first: songs are fetched first, then classified
   and grouped by real movie name (From-title / album name).
@@ -1834,11 +1846,6 @@ newer one may need an uninstall first, which clears app data.
 - Trending is realtime chart-based, very old songs excluded, and
   duplicate songs eliminated even when picture/title/details differ.
 - 260/260 unit tests passing at delivery (24 Dec 2026).
-
-Known pending issues reported on v1.1.36 (not yet fixed): movie-list
-scroll position resets to the top after opening a movie and returning;
-slow loading with a Wait/error prompt when playing/selecting a song;
-a single song can loop in a playlist instead of moving to the next.
 
 ## GitHub Actions build
 

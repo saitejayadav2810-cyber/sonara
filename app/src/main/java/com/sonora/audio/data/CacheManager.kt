@@ -43,9 +43,10 @@ class CacheManager(
     private val appContext = context.applicationContext
     private val legacyDir = File(appContext.filesDir, "offline_cache")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val client: OkHttpClient = OkHttpClient.Builder()
+    private val client: OkHttpClient = com.sonora.audio.remote.Http.client.newBuilder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(0, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()

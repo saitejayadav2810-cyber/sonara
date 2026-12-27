@@ -183,8 +183,8 @@ class PlayerController(
         SonoraLogic.effectiveWrap(_repeatMode.value, _loopContext.value)
 
     private fun pushEffectiveRepeat() {
-        controller?.repeatMode = SonoraLogic.effectiveRepeatMode(
-            _repeatMode.value, _loopContext.value,
+        controller?.repeatMode = SonoraLogic.effectivePlayerRepeatMode(
+            _repeatMode.value, _loopContext.value, singleMode,
         )
     }
 
@@ -590,8 +590,9 @@ class PlayerController(
                 c.addListener(playerListener)
                 c.setPlaybackSpeed(_speed.value)
                 c.shuffleModeEnabled = _shuffle.value
-                c.repeatMode = SonoraLogic.effectiveRepeatMode(
-                    _repeatMode.value, _loopContext.value,
+                singleMode = computeSingleMode()
+                c.repeatMode = SonoraLogic.effectivePlayerRepeatMode(
+                    _repeatMode.value, _loopContext.value, singleMode,
                 )
                 // v1.1.9 (AUDIT P1-7): the notification's single-item
                 // nav layout is reapplied on EVERY connect, not only
@@ -844,8 +845,8 @@ class PlayerController(
                 c.setMediaItems(tracks.map { mediaItem(it) }, _currentIndex.value, 0L)
             }
             c.setPlaybackSpeed(_speed.value)
-            c.repeatMode = SonoraLogic.effectiveRepeatMode(
-                _repeatMode.value, _loopContext.value,
+            c.repeatMode = SonoraLogic.effectivePlayerRepeatMode(
+                _repeatMode.value, _loopContext.value, singleMode,
             )
             c.prepare()
             c.play()
@@ -1267,8 +1268,8 @@ class PlayerController(
         _loopStartIndex.value = 0
         _queue.value = tracks
         _currentIndex.value = index.coerceIn(0, tracks.size - 1)
-        c.repeatMode = SonoraLogic.effectiveRepeatMode(
-            _repeatMode.value, _loopContext.value,
+        c.repeatMode = SonoraLogic.effectivePlayerRepeatMode(
+            _repeatMode.value, _loopContext.value, singleMode,
         )
         if (singleMode) {
             c.setMediaItem(mediaItem(tracks[_currentIndex.value]), positionMs)
@@ -1307,6 +1308,30 @@ class PlayerController(
             c.setMediaItem(mediaItem(track))
             c.prepare()
             if (autoplay) c.play()
+            return
+        }
+        if (track.mediaUri.isNotBlank()) {
+            c.setMediaItem(mediaItem(track))
+            c.prepare()
+            if (autoplay) c.play()
+            // Keep the queue entry fresh in the background without
+            // delaying start; if the current link fails, onPlayerError
+            // force-refreshes and retries in place.
+            val gen = playGeneration
+            scope.launch {
+                val fresh = runCatching { refresher(track) }.getOrNull() ?: return@launch
+                if (gen != playGeneration) return@launch
+                val cur = _queue.value
+                if (cur.getOrNull(index)?.id != track.id) return@launch
+                if (fresh.mediaUri != track.mediaUri) {
+                    val updated = cur.toMutableList()
+                    updated[index] = fresh
+                    _queue.value = updated
+                    com.sonora.audio.data.DiagLog.log(
+                        "player", "background-refreshed stream URL for ${track.id}",
+                    )
+                }
+            }
             return
         }
         val gen = playGeneration
@@ -1531,6 +1556,7 @@ class PlayerController(
         }
         singleMode = newSingle
         pushTimelineMode()
+        pushEffectiveRepeat()
         val q = _queue.value
         if (q.isEmpty()) return
         val c = liveController() ?: return
@@ -2209,8 +2235,8 @@ class PlayerController(
         override fun onRepeatModeChanged(mode: Int) {
             // v1.1.34: the effective repeat pushed for a loop
             // context must not overwrite the user's repeat state.
-            if (mode == SonoraLogic.effectiveRepeatMode(
-                    _repeatMode.value, _loopContext.value,
+            if (mode == SonoraLogic.effectivePlayerRepeatMode(
+                    _repeatMode.value, _loopContext.value, singleMode,
                 )
             ) return
             _repeatMode.value = mode

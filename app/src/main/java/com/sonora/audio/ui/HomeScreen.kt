@@ -110,6 +110,7 @@ class HomeFeedState {
     var refreshing by mutableStateOf(false)
     val fetchStamps = mutableMapOf<String, String>()
     val listState = androidx.compose.foundation.lazy.LazyListState()
+    val moviesGridState = androidx.compose.foundation.lazy.grid.LazyGridState()
 
     /**
      * v1.1.18 (Workstream D): one language's suggestion feeds,
@@ -480,6 +481,7 @@ fun HomeScreen(
             ui = ui,
             initial = movies,
             languageLabel = language.label,
+            gridState = feeds.moviesGridState,
             onLoaded = { movies = it },
             onClose = onClosePage,
         )
@@ -1557,6 +1559,7 @@ private fun MoviesScreen(
     ui: SonoraUi,
     initial: List<com.sonora.audio.data.AlbumInfo>?,
     languageLabel: String,
+    gridState: androidx.compose.foundation.lazy.grid.LazyGridState,
     onLoaded: (List<com.sonora.audio.data.AlbumInfo>) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -1663,6 +1666,7 @@ private fun MoviesScreen(
                 ) {
                     androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
                         columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(3),
+                        state = gridState,
                         contentPadding = PaddingValues(16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp),

@@ -737,21 +737,30 @@ private fun PlayPauseGlassButton(
     // animator-scale verdict as the shuffle/repeat animations —
     // animations off system-wide means a still button.
     val pulsing = isPlaying && animationsOn
-    val transition = rememberInfiniteTransition(label = "playPulse")
-    val phase by transition.animateFloat(
-        initialValue = 0f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            tween(1800, easing = LinearEasing), RepeatMode.Restart,
-        ),
-        label = "pulsePhase",
-    )
-    val breathe by transition.animateFloat(
-        initialValue = 1f, targetValue = 1.05f,
-        animationSpec = infiniteRepeatable(
-            tween(900, easing = LinearEasing), RepeatMode.Reverse,
-        ),
-        label = "pulseBreathe",
-    )
+    val phase: Float
+    val breathe: Float
+    if (pulsing) {
+        val transition = rememberInfiniteTransition(label = "playPulse")
+        val p by transition.animateFloat(
+            initialValue = 0f, targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                tween(1800, easing = LinearEasing), RepeatMode.Restart,
+            ),
+            label = "pulsePhase",
+        )
+        val b by transition.animateFloat(
+            initialValue = 1f, targetValue = 1.05f,
+            animationSpec = infiniteRepeatable(
+                tween(900, easing = LinearEasing), RepeatMode.Reverse,
+            ),
+            label = "pulseBreathe",
+        )
+        phase = p
+        breathe = b
+    } else {
+        phase = 0f
+        breathe = 1f
+    }
     Box(contentAlignment = Alignment.Center) {
         if (pulsing) {
             listOf(phase, (phase + 0.5f) % 1f).forEach { p ->
@@ -1107,17 +1116,23 @@ fun MiniPlayer(
     var position by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(1L) }
     androidx.compose.runtime.LaunchedEffect(track.id, isPlaying) {
-        while (true) {
+        position = controller.currentPositionMs()
+        duration = controller.durationMs().coerceAtLeast(1L)
+        while (isPlaying) {
+            delay(500)
             position = controller.currentPositionMs()
             duration = controller.durationMs().coerceAtLeast(1L)
-            delay(500)
         }
     }
 
+    val shape = RoundedCornerShape(16.dp)
     Column(
         modifier
             .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .clip(shape)
             .background(So.Elevated)
+            .border(0.75.dp, So.Border.copy(alpha = 0.6f), shape)
             .pointerInput(track.id, So.artworkSwipeEnabled) {
                 if (!So.artworkSwipeEnabled) return@pointerInput
                 // (E) Same fix as the artwork: absolute positions,
@@ -1140,7 +1155,7 @@ fun MiniPlayer(
             },
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (So.showMiniPlayerArtwork) {
@@ -1150,12 +1165,13 @@ fun MiniPlayer(
                 Spacer(Modifier.padding(horizontal = 6.dp))
             }
             Column(
-                Modifier.weight(1f).clip(RoundedCornerShape(4.dp))
+                Modifier.weight(1f).clip(RoundedCornerShape(6.dp))
                     .padding(vertical = 2.dp)
                     .clickable { onOpen() },
             ) {
                 Text(
                     track.title, color = So.Text, maxLines = 1,
+                    fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.basicMarquee(),
                     style = MaterialTheme.typography.titleMedium,
                 )
@@ -1181,12 +1197,10 @@ fun MiniPlayer(
         if (So.miniPlayerProgress) {
             LinearProgressIndicator(
                 progress = { (position.toFloat() / duration).coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth().height(2.dp),
+                modifier = Modifier.fillMaxWidth().height(2.5.dp),
                 color = So.Accent,
-                trackColor = So.Border,
+                trackColor = So.Border.copy(alpha = 0.4f),
             )
-        } else {
-            Spacer(Modifier.fillMaxWidth().height(2.dp))
         }
     }
 }

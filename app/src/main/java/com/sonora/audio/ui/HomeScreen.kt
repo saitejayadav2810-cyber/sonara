@@ -395,8 +395,10 @@ fun HomeScreen(
         val stamp = "$fetchSignature|${feeds.refreshToken}"
         if (feeds.fetchStamps["jamendo"] != stamp) {
             feeds.fetchStamps["jamendo"] = stamp
-            if (ui.settings.sourceJamendo && ui.repository.jamendo.isConfigured()) {
+            if (ui.settings.sourceJamendo && !ui.settings.offlineOnly && ui.repository.jamendo.isConfigured()) {
                 jamendoTrending = ui.repository.trending(SourceTypes.JAMENDO)
+            } else {
+                jamendoTrending = emptyList()
             }
         }
     }
@@ -498,12 +500,12 @@ fun HomeScreen(
             else -> null
         }
         val lists = if (mood != null) moodPlaylists else browsePlaylists
-        if (title != null && lists != null) {
+        if (title != null) {
             PlaylistGridPage(
                 title = title,
-                caption = "${lists[categoryKey].orEmpty().size} playlists • Online",
-                playlists = lists[categoryKey].orEmpty(),
-                emptyMessage = "No playlists in this category right now.",
+                caption = "${lists?.get(categoryKey).orEmpty().size} playlists • Online",
+                playlists = lists?.get(categoryKey).orEmpty(),
+                emptyMessage = if (lists == null) "Loading playlists…" else "No playlists in this category right now.",
                 onOpenPlaylist = { ui.onAlbum(it) },
                 onClose = onClosePage,
             )
@@ -525,10 +527,10 @@ fun HomeScreen(
         val moodKey = moodPage.key
         val mood = SonoraLogic.MOODS.firstOrNull { it.key == moodKey }
         val lists = moodPlaylists
-        if (mood != null && lists != null) {
+        if (mood != null) {
             MoodPlaylistsScreen(
                 moodLabel = mood.label,
-                playlists = lists[moodKey].orEmpty(),
+                playlists = lists?.get(moodKey).orEmpty(),
                 onOpenPlaylist = { ui.onAlbum(it) },
                 onClose = onClosePage,
             )
@@ -1712,6 +1714,7 @@ private fun MoviesScreen(
                                     )
                                 }
                             }
+                        }
                         if (private.isNotEmpty()) {
                             item(
                                 key = "private-header",
@@ -1748,7 +1751,6 @@ private fun MoviesScreen(
                                     )
                                 }
                             }
-                        }
                         }
                     }
                 }

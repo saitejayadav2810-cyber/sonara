@@ -24,8 +24,8 @@ android {
         applicationId = "com.sonora.audio"
         minSdk = 26
         targetSdk = 34
-        versionCode = 39
-        versionName = "1.1.37"
+        versionCode = 40
+        versionName = "1.1.38"
 
         buildConfigField("String", "JAMENDO_CLIENT_ID", "\"${sonoraKey("JAMENDO_CLIENT_ID")}\"")
         buildConfigField("String", "AUDIUS_APP_NAME", "\"${sonoraKey("AUDIUS_APP_NAME", "SonoraAudio")}\"")

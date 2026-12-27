@@ -558,8 +558,8 @@ class PlayerController(
                 com.sonora.audio.data.DiagLog.log(
                     "player", "connect timeout (10s) — releasing stuck future and retrying",
                 )
-                MediaController.releaseFuture(future)
                 controllerFuture = null
+                MediaController.releaseFuture(future)
                 scheduleConnectRetry()
             }
         }
@@ -617,7 +617,7 @@ class PlayerController(
                         playQueue(
                             recovery.tracks, recovery.index,
                             recovery.loopContext, recovery.loopStartIndex,
-                            recovery.contextLabel,
+                            recovery.contextLabel, isRecovery = true,
                         )
                     }
                     pendingRestore != null -> {
@@ -629,6 +629,9 @@ class PlayerController(
                 }
                 onConnected?.invoke()
             } catch (t: Throwable) {
+                if (t is java.util.concurrent.CancellationException && controllerFuture !== future) {
+                    return@addListener
+                }
                 // v1.1.4: a failed handshake must never become a
                 // permanent, silent "nothing plays" state (v1.1.3 kept
                 // the dead future forever, so every later playQueue
@@ -752,6 +755,7 @@ class PlayerController(
         loopContext: Boolean = false,
         loopStartIndex: Int = 0,
         contextLabel: String? = null,
+        isRecovery: Boolean = false,
     ) {
         if (tracks.isEmpty()) return
         // v1.1.5: full-chain instrumentation — every play tap leaves
@@ -768,7 +772,7 @@ class PlayerController(
         // verification generation, gets a fresh error-refresh budget
         // and a fresh watchdog recovery attempt.
         playGeneration++
-        recoveryAttempts = 0
+        if (!isRecovery) recoveryAttempts = 0
         errorRefreshAttempted.clear()
         errorRefreshCounts.clear()
         _manualBlockEnd.value = -1
@@ -1291,12 +1295,16 @@ class PlayerController(
      * the wrong song. Non-SAAVN tracks (and no-refresher builds)
      * load immediately, exactly as before.
      */
+    private var navigatingHistory = false
+
     private fun setSingleItemAndPlay(index: Int, autoplay: Boolean) {
         val track = _queue.value.getOrNull(index) ?: return
         val c = liveController() ?: return
         // v1.1.31: play history for shuffle Previous (single mode
         // changes the index here, before any transition fires).
-        if (index != _currentIndex.value && _currentIndex.value in _queue.value.indices) {
+        val wasHistoryNav = navigatingHistory
+        navigatingHistory = false
+        if (!wasHistoryNav && index != _currentIndex.value && _currentIndex.value in _queue.value.indices) {
             playHistory += _currentIndex.value
             if (playHistory.size > 200) playHistory.removeAt(0)
             shufflePlayed += _currentIndex.value
@@ -1379,6 +1387,23 @@ class PlayerController(
         // instead of waiting at the very end of the queue.
         invalidateVerification()
         val q = _queue.value.toMutableList()
+        if (q.isEmpty()) {
+            q.add(track)
+            _queue.value = q
+            _currentIndex.value = 0
+            _manualBlockEnd.value = 1
+            if (singleMode) {
+                setSingleItemAndPlay(0, autoplay = false)
+            } else {
+                liveController()?.let { c ->
+                    c.setMediaItem(mediaItem(track))
+                    c.prepare()
+                }
+            }
+            queueChanged()
+            _messages.tryEmit("Added to queue")
+            return
+        }
         val insertAt = SonoraLogic.manualInsertIndex(
             _currentIndex.value, _manualBlockEnd.value, q.size,
         )
@@ -1396,6 +1421,23 @@ class PlayerController(
         // jumping in front of earlier Play next songs.
         invalidateVerification()
         val q = _queue.value.toMutableList()
+        if (q.isEmpty()) {
+            q.add(track)
+            _queue.value = q
+            _currentIndex.value = 0
+            _manualBlockEnd.value = 1
+            if (singleMode) {
+                setSingleItemAndPlay(0, autoplay = false)
+            } else {
+                liveController()?.let { c ->
+                    c.setMediaItem(mediaItem(track))
+                    c.prepare()
+                }
+            }
+            queueChanged()
+            _messages.tryEmit("Plays next")
+            return
+        }
         val insertAt = SonoraLogic.manualInsertIndex(
             _currentIndex.value, _manualBlockEnd.value, q.size,
         )
@@ -1493,6 +1535,11 @@ class PlayerController(
         _queue.value = q
         _currentIndex.value =
             SonoraLogic.reorderIndexAfterMove(_currentIndex.value, from, to)
+        if (_manualBlockEnd.value >= 0) {
+            val end = _manualBlockEnd.value
+            if (from < end && to >= end) _manualBlockEnd.value = (end - 1).coerceAtLeast(0)
+            else if (from >= end && to < end) _manualBlockEnd.value = (end + 1).coerceAtMost(q.size)
+        }
         if (!singleMode) liveController()?.moveMediaItem(from, to)
         queueChanged()
     }
@@ -1504,10 +1551,14 @@ class PlayerController(
         val wasCurrent = index == _currentIndex.value
         q.removeAt(index)
         _queue.value = q
+        if (_manualBlockEnd.value > index) {
+            _manualBlockEnd.value = (_manualBlockEnd.value - 1).coerceAtLeast(0)
+        }
         val c = liveController()
         if (!singleMode) c?.removeMediaItem(index)
         if (q.isEmpty()) {
             _currentIndex.value = -1
+            _manualBlockEnd.value = -1
             // v1.1.9 (AUDIT P1-2): removing the last item IS an
             // explicit clear — persistence must delete the save.
             queueExplicitlyCleared = true
@@ -1526,11 +1577,15 @@ class PlayerController(
 
     fun clearQueue() {
         invalidateVerification()
+        pendingPlayReq = null
+        pendingRecovery = null
+        pendingRestore = null
         _loopContext.value = false
         _loopStartIndex.value = 0
         pushEffectiveRepeat()
         _queue.value = emptyList()
         _currentIndex.value = -1
+        _manualBlockEnd.value = -1
         // v1.1.9 (AUDIT P1-2): flag the explicit clear so the
         // persistence layer deletes the saved queue instead of the
         // empty state being skipped (and the old queue resurrecting
@@ -1664,6 +1719,12 @@ class PlayerController(
             }
             return
         }
+        if (singleMode && _shuffle.value && _queue.value.size > 1) {
+            var r: Int
+            do { r = _queue.value.indices.random() } while (r == _currentIndex.value)
+            requestAbsolute(r)
+            return
+        }
         requestStep(+1)
     }
 
@@ -1690,6 +1751,7 @@ class PlayerController(
             noteCommand()
             val target = playHistory.removeAt(playHistory.lastIndex)
             if (target in _queue.value.indices && target != _currentIndex.value) {
+                navigatingHistory = true
                 requestAbsolute(target)
                 return
             }
@@ -1972,7 +2034,13 @@ class PlayerController(
             // v1.1.31: remember what actually played (shuffle
             // Previous) and retire the manual block once playback
             // moves past it.
-            if (_currentIndex.value != previousIndex &&
+            val wasHistoryNav = if (!singleMode) {
+                val flag = navigatingHistory
+                navigatingHistory = false
+                flag
+            } else false
+            if (!wasHistoryNav &&
+                _currentIndex.value != previousIndex &&
                 previousIndex in _queue.value.indices
             ) {
                 playHistory += previousIndex
@@ -2218,6 +2286,10 @@ class PlayerController(
         /** The pre-v1.1.9 error path: skip to the next item. */
         private fun skipAfterError() {
             val c = controller ?: return
+            if (_queue.value.size <= 1) {
+                c.stop()
+                return
+            }
             if (singleMode) {
                 // v1.1.34: error skip wraps inside a loop context.
                 advanceSingle(wrap = wrapAll())

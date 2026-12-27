@@ -115,23 +115,25 @@ fun NameBadge(config: SonoraLogic.BadgeConfig, modifier: Modifier = Modifier) {
         ) > 0f
     }
     val animated = animationsOn && config.animMode != SonoraLogic.BADGE_ANIM_NONE
-    val transition = rememberInfiniteTransition(label = "nameBadge")
-    val animatedPhase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = config.animDurationMs.coerceIn(400, 10_000),
-                easing = LinearEasing,
+    val phase = if (animated) {
+        val transition = rememberInfiniteTransition(label = "nameBadge")
+        val animatedPhase by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(
+                    durationMillis = config.animDurationMs.coerceIn(400, 10_000),
+                    easing = LinearEasing,
+                ),
+                repeatMode = RepeatMode.Restart,
             ),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "nameBadgePhase",
-    )
-    // Static fallback (system animations off, or mode = None):
-    // a fixed mid-breath phase, no visible motion — the v1.1.9
-    // static behaviour.
-    val phase = if (animated) animatedPhase else 0.9f
+            label = "nameBadgePhase",
+        )
+        animatedPhase
+    } else {
+        0.9f
+    }
+    val badgeFamily = remember(config.fontKey) { badgeFontFamily(config.fontKey) }
     val weight = when (config.weightKey) {
         "normal" -> FontWeight.Normal
         "medium" -> FontWeight.Medium
@@ -194,7 +196,7 @@ fun NameBadge(config: SonoraLogic.BadgeConfig, modifier: Modifier = Modifier) {
                 }
                 // v1.1.18: NO letterSpacing in any style — see header.
                 val plainStyle = TextStyle(
-                    fontFamily = badgeFontFamily(config.fontKey),
+                    fontFamily = badgeFamily,
                     fontWeight = weight,
                     fontStyle = if (config.italic) FontStyle.Italic else FontStyle.Normal,
                     fontSize = config.sizeSp.sp,
@@ -203,7 +205,7 @@ fun NameBadge(config: SonoraLogic.BadgeConfig, modifier: Modifier = Modifier) {
                 val baseStyle = if (gradientBrush != null) {
                     TextStyle(
                         brush = gradientBrush,
-                        fontFamily = badgeFontFamily(config.fontKey),
+                        fontFamily = badgeFamily,
                         fontWeight = weight,
                         fontStyle = if (config.italic) FontStyle.Italic else FontStyle.Normal,
                         fontSize = config.sizeSp.sp,

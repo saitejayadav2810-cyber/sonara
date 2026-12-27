@@ -238,17 +238,24 @@ private fun OfflineTab(ui: SonoraUi) {
                 }
             }
         }
-        records.filter { it.status == com.sonora.audio.data.CachedTrackInfo.STATUS_DOWNLOADING }
-            .forEach { rec ->
-                item(key = "dl_" + rec.trackId) {
-                    val track = ui.resolve(listOf(rec.trackId)).firstOrNull()
-                    Text(
-                        "Downloading ${track?.title ?: rec.trackId} — ${progress[rec.trackId] ?: rec.progress}%",
-                        color = So.Muted,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    )
-                }
+        val downloading = remember(records) {
+            records.filter { it.status == com.sonora.audio.data.CachedTrackInfo.STATUS_DOWNLOADING }
+        }
+        val downloadingTracks by produceState<Map<String, AudioTrack>>(emptyMap(), downloading) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                ui.resolve(downloading.map { it.trackId }).associateBy { it.id }
             }
+        }
+        downloading.forEach { rec ->
+            item(key = "dl_" + rec.trackId) {
+                val track = downloadingTracks[rec.trackId]
+                Text(
+                    "Downloading ${track?.title ?: rec.trackId} — ${progress[rec.trackId] ?: rec.progress}%",
+                    color = So.Muted,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
+        }
         items(tracks, key = { it.id }) { track ->
             val rec = done.firstOrNull { it.trackId == track.id }
             Row(verticalAlignment = Alignment.CenterVertically) {

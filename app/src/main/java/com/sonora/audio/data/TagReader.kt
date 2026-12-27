@@ -76,13 +76,17 @@ object TagReader {
         return stream?.use { input ->
             val buffer = ByteArray(MAX_HEAD_BYTES)
             var total = 0
+            var nextParseCheck = 65_536
             while (total < buffer.size) {
                 val n = input.read(buffer, total, buffer.size - total)
                 if (n <= 0) break
                 total += n
                 // FLAC/ID3/Ogg comment data sits well inside the first 64 KB;
                 // stop early once we have a parseable header region.
-                if (total >= 65_536 && TagParser.parse(buffer.copyOf(total)) != null) break
+                if (total >= nextParseCheck) {
+                    if (TagParser.parse(buffer.copyOf(total)) != null) break
+                    nextParseCheck = total + 131_072
+                }
             }
             buffer.copyOf(total)
         }

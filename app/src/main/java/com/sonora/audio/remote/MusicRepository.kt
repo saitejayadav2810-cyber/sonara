@@ -282,15 +282,6 @@ class MusicRepository(
             // suggestion language. v1.1.32: rotated queries, and
             // the first chunk's order rotates with the day.
             val seed = trendingSeed()
-            val list = withTimeoutOrNull(40_000) {
-                saavn.trendingChunk(
-                    chunkIndex, suggestionLanguage,
-                    rotation = (seed % 16).toInt(),
-                )
-            } ?: emptyList()
-            // v1.1.34: strict freshness everywhere in trending —
-            // very old songs dropped, never demoted into the list.
-            // Chunk 0 leads with realtime chart hits when available.
             val year = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
             if (chunkIndex == 0) {
                 val chart = runCatching {
@@ -313,9 +304,21 @@ class MusicRepository(
                         "repo",
                         "trending source=latest queries fallback (chart=${chartClean.size})",
                     )
+                    val list = withTimeoutOrNull(40_000) {
+                        saavn.trendingChunk(
+                            0, suggestionLanguage,
+                            rotation = (seed % 16).toInt(),
+                        )
+                    } ?: emptyList()
                     SonoraLogic.cleanTrending(stampStreamUrls(list), seed, recentIds, year)
                 }
             } else {
+                val list = withTimeoutOrNull(40_000) {
+                    saavn.trendingChunk(
+                        chunkIndex, suggestionLanguage,
+                        rotation = (seed % 16).toInt(),
+                    )
+                } ?: emptyList()
                 SonoraLogic.dedupeTrending(
                     SonoraLogic.dedupeSongs(
                         SonoraLogic.freshTrending(
@@ -579,8 +582,9 @@ class MusicRepository(
         val groups = SonoraLogic.groupMovieSongs(
             stampStreamUrls(songs), language.label,
         )
-        movieGroupSongs.clear()
+        val freshKeys = groups.map { it.card.key }.toSet()
         groups.forEach { movieGroupSongs[it.card.key] = it.songs }
+        movieGroupSongs.keys.retainAll(freshKeys)
         // Raise counts from album detail where a seed album is
         // known (concurrent, bounded, failure-isolated).
         val cards = supervisorScope {

@@ -51,6 +51,7 @@ class HearingTonePlayer(private val cacheDir: File) {
             mp.prepare()
             mp.start()
         } catch (t: Throwable) {
+            stop()
             DiagLog.log(
                 "hearing",
                 "beep failed (${freqHz}Hz ear=$ear level=$levelDb): " +

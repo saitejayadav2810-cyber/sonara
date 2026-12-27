@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
@@ -268,7 +269,12 @@ fun TrackOptionsSheet(
         // Save offline (Phase 7) — only where the source allows downloads.
         if (com.sonora.audio.data.DspLogic.cacheAllowed(track)) {
             val cacheProgress by ui.cache.progress.collectAsState()
-            var cachedState by remember(track.id) { mutableStateOf(ui.cache.isCached(track.id)) }
+            var cachedState by remember(track.id) { mutableStateOf(false) }
+            LaunchedEffect(track.id) {
+                cachedState = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    ui.cache.isCached(track.id)
+                }
+            }
             var wifiBlocked by remember(track.id) { mutableStateOf(false) }
             val pct = cacheProgress[track.id]
             when {

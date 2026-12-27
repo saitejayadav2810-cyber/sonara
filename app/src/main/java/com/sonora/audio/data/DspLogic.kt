@@ -29,7 +29,9 @@ object DspLogic {
 
     /** Normalized peaking coefficients. Gain 0 dB returns an identity filter. */
     fun peakingCoeffs(freqHz: Int, gainDb: Double, q: Double, sampleRate: Int): BiquadCoeffs {
-        if (gainDb == 0.0 || sampleRate <= 0) return BiquadCoeffs(1.0, 0.0, 0.0, 0.0, 0.0)
+        if (gainDb == 0.0 || sampleRate <= 0 || freqHz <= 0 || freqHz >= sampleRate * 0.495) {
+            return BiquadCoeffs(1.0, 0.0, 0.0, 0.0, 0.0)
+        }
         val a = 10.0.pow(gainDb / 40.0)
         val w0 = 2.0 * Math.PI * freqHz / sampleRate
         val alpha = sin(w0) / (2.0 * q)
@@ -867,18 +869,19 @@ object TagParser {
         val out = HashMap<String, String>()
         var p = offset
         fun u32le(): Int? {
-            if (p + 4 > bytes.size) return null
+            if (p < 0 || p > bytes.size - 4) return null
             val v = (bytes[p].toInt() and 0xFF) or ((bytes[p + 1].toInt() and 0xFF) shl 8) or
                 ((bytes[p + 2].toInt() and 0xFF) shl 16) or ((bytes[p + 3].toInt() and 0xFF) shl 24)
             p += 4
             return v
         }
         val vendorLen = u32le() ?: return out
+        if (vendorLen < 0 || vendorLen > bytes.size - p) return out
         p += vendorLen
         val count = u32le() ?: return out
         repeat(count.coerceIn(0, 4096)) {
             val len = u32le() ?: return out
-            if (len < 0 || p + len > bytes.size) return out
+            if (len < 0 || len > bytes.size - p) return out
             val entry = String(bytes, p, len, Charsets.UTF_8)
             p += len
             val eq = entry.indexOf('=')

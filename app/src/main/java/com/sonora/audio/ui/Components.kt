@@ -126,11 +126,13 @@ fun rememberArtwork(uri: String?, large: Boolean = true): Bitmap? {
         if (uri == null || cacheKey == null) { value = null; return@produceState }
         ArtworkCache.get(cacheKey)?.let { value = it; return@produceState }
         value = withContext(Dispatchers.IO) {
+            var conn: HttpURLConnection? = null
             try {
                 val bytes = if (uri.startsWith("http")) {
-                    val conn = URL(uri).openConnection() as HttpURLConnection
-                    conn.connectTimeout = 8000
-                    conn.readTimeout = 8000
+                    conn = (URL(uri).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 8000
+                        readTimeout = 8000
+                    }
                     conn.inputStream.use { it.readBytes() }
                 } else {
                     context.contentResolver.openInputStream(Uri.parse(uri))?.use {
@@ -142,6 +144,8 @@ fun rememberArtwork(uri: String?, large: Boolean = true): Bitmap? {
                 bmp
             } catch (_: Throwable) {
                 null
+            } finally {
+                conn?.disconnect()
             }
         }
     }
@@ -307,33 +311,39 @@ fun SonoraUi.pendingState(): String? {
  */
 @Composable
 fun PlayingIndicator(playing: Boolean, modifier: Modifier = Modifier) {
-    val transition = rememberInfiniteTransition(label = "playingBars")
     val fractions = listOf(0.45f, 0.95f, 0.65f)
     val delays = listOf(0, 130, 260)
+    val animatedFractions = if (playing) {
+        val transition = rememberInfiniteTransition(label = "playingBars")
+        fractions.mapIndexed { i, peak ->
+            val anim by transition.animateFloat(
+                initialValue = 0.25f,
+                targetValue = peak,
+                animationSpec = infiniteRepeatable(
+                    tween(durationMillis = 420, delayMillis = delays[i]),
+                    RepeatMode.Reverse,
+                ),
+                label = "bar$i",
+            )
+            anim
+        }
+    } else {
+        listOf(0.35f, 0.6f, 0.45f)
+    }
     Row(
         modifier = modifier.height(16.dp),
         verticalAlignment = Alignment.Bottom,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        fractions.forEachIndexed { i, peak ->
-            val fraction = if (playing) {
-                val animated by transition.animateFloat(
-                    initialValue = 0.25f,
-                    targetValue = peak,
-                    animationSpec = infiniteRepeatable(
-                        tween(durationMillis = 420, delayMillis = delays[i]),
-                        RepeatMode.Reverse,
-                    ),
-                    label = "bar$i",
-                )
-                animated
-            } else {
-                0.5f
-            }
+        animatedFractions.forEach { fraction ->
             Box(
                 Modifier
                     .width(3.dp)
-                    .height((16 * fraction).dp)
+                    .height(16.dp)
+                    .graphicsLayer {
+                        scaleY = fraction
+                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
+                    }
                     .clip(RoundedCornerShape(2.dp))
                     .background(So.Accent),
             )
@@ -392,13 +402,16 @@ fun TrackRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (isCurrent) So.Accent.copy(alpha = 0.09f) else Color.Transparent)
             .graphicsLayer { scaleX = pressScale; scaleY = pressScale }
             .clickable(
                 interactionSource = interaction,
                 indication = androidx.compose.foundation.LocalIndication.current,
                 onClick = onClick,
             )
-            .padding(horizontal = 16.dp, vertical = if (So.compactLists) 5.dp else 8.dp),
+            .padding(horizontal = 8.dp, vertical = if (So.compactLists) 5.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ArtworkImage(track.artworkUri, if (So.compactLists) 40.dp else 48.dp)
@@ -407,6 +420,7 @@ fun TrackRow(
             Text(
                 track.title,
                 style = MaterialTheme.typography.titleMedium,
+                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
                 color = if (isCurrent) So.Accent else So.Text,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )

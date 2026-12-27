@@ -90,14 +90,10 @@ class PlaybackService : MediaSessionService() {
         // currently holds; nothing has streamed yet this process).
         if (settings.cacheWipePending && settings.clearCacheOnClose) {
             DiagLog.log("cache", "clear-on-close: completing interrupted wipe from previous close")
-            // The shared cache instance must exist for the Cache
-            // API wipe to reach the spans the previous process left
-            // on disk (SimpleCache loads the persisted index at
-            // construction). Creating it here is otherwise a no-op
-            // cost — the player factory would create the same
-            // singleton on first play.
             sharedStreamCache(this, settings.streamCacheLimitMb)
-            clearCachesOnClose()
+            kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                clearCachesOnClose().join()
+            }
         }
         DspRuntime.loadFrom(settings)
 
@@ -712,6 +708,7 @@ class PlaybackService : MediaSessionService() {
         }
 
     override fun onDestroy() {
+        NotificationNavBridge.singleItemSink = null
         heartbeatJob?.cancel()
         releaseEffects()
         scope.cancel()

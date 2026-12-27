@@ -110,14 +110,30 @@ class SonoraAudioProcessor : BaseAudioProcessor() {
         return bal == 0f && !lim
     }
 
+    private var scratchFrame = DoubleArray(2)
+    private var lastSyncedRevision = -1
+    private var lastSyncedSampleRate = -1
+    private var lastSyncedChannelCount = -1
+    private var lastSyncedBypassed = false
+    private var cachedTransparent = true
+
     /** Rebuilds filter/stage configuration only when the effective DSP state actually changed. */
     private fun syncChainConfig() {
+        val rev = DspRuntime.revision.value
+        val bypassed = DspRuntime.dspBypassed
+        if (rev == lastSyncedRevision &&
+            sampleRate == lastSyncedSampleRate &&
+            channelCount == lastSyncedChannelCount &&
+            bypassed == lastSyncedBypassed
+        ) return
+        lastSyncedRevision = rev
+        lastSyncedSampleRate = sampleRate
+        lastSyncedChannelCount = channelCount
+        lastSyncedBypassed = bypassed
+
         val gains = DspRuntime.activeGains()
         val totalDb = DspRuntime.totalGainDb()
         val (bal, lim) = stageSettings()
-        // v1.1.18 layers. Hearing gains are per channel; a mono
-        // stream gets the two ears' average (per-ear correction is
-        // meaningless on a single channel — documented in the audit).
         val hearL = DspRuntime.hearingGains(0)
         val hearR = DspRuntime.hearingGains(1)
         val tiltDb = if (DspRuntime.toneActive) {
@@ -126,13 +142,7 @@ class SonoraAudioProcessor : BaseAudioProcessor() {
         val bellDb = if (DspRuntime.toneActive) {
             DspLogic.vocalBellDb(DspRuntime.toneInstrumentVocal)
         } else 0f
-        val key = "$sampleRate|$channelCount|" + gains.joinToString(",") + "|" +
-            (totalDb * 100).roundToInt() + "|" + DspRuntime.dspBypassed + "|" +
-            (bal * 100).roundToInt() + "|" + lim + "|" +
-            hearL.joinToString(",") + "|" + hearR.joinToString(",") + "|" +
-            (tiltDb * 100).roundToInt() + "|" + (bellDb * 100).roundToInt()
-        if (key == lastConfigKey) return
-        lastConfigKey = key
+
         eqActive = !isTransparent(gains, totalDb)
         val totalLinearDb = if (eqActive) totalDb else 0.0
         chains.forEach { it.configure(sampleRate, gains, totalLinearDb) }
@@ -148,36 +158,30 @@ class SonoraAudioProcessor : BaseAudioProcessor() {
         toneActive = tiltDb != 0f || bellDb != 0f
         toneStages.forEach { it.configure(sampleRate, tiltDb, bellDb) }
         stereoStage.configure(sampleRate, bal, lim)
+        cachedTransparent = !eqActive && !hearingActive && !toneActive && bal == 0f && !lim
     }
 
     private fun isTransparent(gains: FloatArray, totalDb: Double): Boolean =
         gains.all { it == 0f } && kotlin.math.abs(totalDb) < 0.001
 
-    /** One frame through hearing → tone → EQ (each when active), then the stereo stage. */
-    private fun processFrame(frame: DoubleArray): DoubleArray {
-        var out = frame
+    /** One frame in-place through hearing → tone → EQ (each when active), then the stereo stage. */
+    private fun processFrameInPlace(frame: DoubleArray, chCount: Int) {
         if (hearingActive) {
-            out = DoubleArray(out.size) { hearingChains[it].processNoClip(out[it]) }
+            for (i in 0 until chCount) frame[i] = hearingChains[i].processNoClip(frame[i])
         }
         if (toneActive) {
-            out = DoubleArray(out.size) { toneStages[it].process(out[it]) }
+            for (i in 0 until chCount) frame[i] = toneStages[i].process(frame[i])
         }
-        val eq = if (eqActive) {
-            DoubleArray(out.size) { chains[it].process(out[it]) }
-        } else {
-            out
+        if (eqActive) {
+            for (i in 0 until chCount) frame[i] = chains[i].process(frame[i])
         }
-        return when {
-            eq.size == 1 -> doubleArrayOf(stereoStage.processMono(eq[0]))
-            eq.size >= 2 -> {
-                val (l, r) = stereoStage.processFrame(eq[0], eq[1])
-                eq[0] = l
-                eq[1] = r
-                // Extra channels (rare in music): limiter only.
-                for (i in 2 until eq.size) eq[i] = stereoStage.processMono(eq[i])
-                eq
-            }
-            else -> eq
+        if (chCount == 1) {
+            frame[0] = stereoStage.processMono(frame[0])
+        } else if (chCount >= 2) {
+            val (l, r) = stereoStage.processFrame(frame[0], frame[1])
+            frame[0] = l
+            frame[1] = r
+            for (i in 2 until chCount) frame[i] = stereoStage.processMono(frame[i])
         }
     }
 
@@ -188,33 +192,32 @@ class SonoraAudioProcessor : BaseAudioProcessor() {
     private fun queueInputTrapped(inputBuffer: ByteBuffer) {
         val size = inputBuffer.remaining()
         if (size == 0) return
-        val gains = DspRuntime.activeGains()
-        val totalDb = DspRuntime.totalGainDb()
         val outputBuffer = replaceOutputBuffer(size)
-        // v1.1.18: the fast path must also see the hearing + Tone
-        // layers — either one active means real processing.
-        val layersOff = !DspRuntime.toneActive &&
-            DspRuntime.hearingGains(0).all { it == 0f } &&
-            DspRuntime.hearingGains(1).all { it == 0f }
-        if ((isTransparent(gains, totalDb) && stageNeutral() && layersOff) ||
-            sampleRate <= 0 || chains.isEmpty()
-        ) {
+        if (sampleRate <= 0 || chains.isEmpty()) {
             outputBuffer.put(inputBuffer)
             outputBuffer.flip()
             return
         }
         syncChainConfig()
+        if (cachedTransparent) {
+            outputBuffer.put(inputBuffer)
+            outputBuffer.flip()
+            return
+        }
         inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
         outputBuffer.order(ByteOrder.LITTLE_ENDIAN)
         val chCount = channelCount.coerceAtLeast(1)
+        if (scratchFrame.size < chCount) scratchFrame = DoubleArray(chCount)
+        val frame = scratchFrame
         when (encoding) {
             C.ENCODING_PCM_16BIT -> {
                 val frames = size / 2 / chCount
                 repeat(frames) {
-                    val frame = DoubleArray(chCount) { inputBuffer.short.toDouble() / 32768.0 }
-                    for (v in processFrame(frame)) {
+                    for (c in 0 until chCount) frame[c] = inputBuffer.short.toDouble() / 32768.0
+                    processFrameInPlace(frame, chCount)
+                    for (c in 0 until chCount) {
                         outputBuffer.putShort(
-                            (v.coerceIn(-1.0, 1.0) * 32768.0).roundToInt()
+                            (frame[c].coerceIn(-1.0, 1.0) * 32768.0).roundToInt()
                                 .coerceIn(-32768, 32767).toShort(),
                         )
                     }
@@ -223,9 +226,10 @@ class SonoraAudioProcessor : BaseAudioProcessor() {
             C.ENCODING_PCM_FLOAT -> {
                 val frames = size / 4 / chCount
                 repeat(frames) {
-                    val frame = DoubleArray(chCount) { inputBuffer.float.toDouble() }
-                    for (v in processFrame(frame)) {
-                        outputBuffer.putFloat(v.coerceIn(-1.0, 1.0).toFloat())
+                    for (c in 0 until chCount) frame[c] = inputBuffer.float.toDouble()
+                    processFrameInPlace(frame, chCount)
+                    for (c in 0 until chCount) {
+                        outputBuffer.putFloat(frame[c].coerceIn(-1.0, 1.0).toFloat())
                     }
                 }
             }

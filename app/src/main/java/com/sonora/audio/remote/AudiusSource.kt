@@ -10,6 +10,7 @@ import com.sonora.audio.data.SonoraLogic
 import com.sonora.audio.data.SourceTypes
 import java.net.URLEncoder
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -53,27 +54,33 @@ class AudiusSource(private val settings: SettingsStore) : MusicSource {
         return out
     }
 
+    private val hostMutex = kotlinx.coroutines.sync.Mutex()
+
     /** Times up to [maxProbe] hosts and caches the fastest healthy one. */
     private suspend fun pickHost(): String? {
         cachedHost?.let { return it }
         settings.audiusHost?.let { cachedHost = it; return it }
-        val hosts = discoverHosts()
-        if (hosts.isEmpty()) return null
-        val probe = hosts.take(5)
-        for (host in probe) {
-            val start = System.nanoTime()
-            val (code, _) = Http.getWithCodeCancellable("$host/v1/tracks/trending?limit=1&app_name=${appName()}")
-            val ms = (System.nanoTime() - start) / 1_000_000
-            synchronized(measured) { measured += HostLatency(host, ms, code in 200..299) }
+        return hostMutex.withLock {
+            cachedHost?.let { return@withLock it }
+            settings.audiusHost?.let { cachedHost = it; return@withLock it }
+            val hosts = discoverHosts()
+            if (hosts.isEmpty()) return@withLock null
+            val probe = hosts.take(5)
+            for (host in probe) {
+                val start = System.nanoTime()
+                val (code, _) = Http.getWithCodeCancellable("$host/v1/tracks/trending?limit=1&app_name=${appName()}")
+                val ms = (System.nanoTime() - start) / 1_000_000
+                synchronized(measured) { measured += HostLatency(host, ms, code in 200..299) }
+            }
+            val ordered = SonoraLogic.orderHosts(hosts, synchronized(measured) { measured.toList() })
+            val best = ordered.firstOrNull { h -> synchronized(measured) { measured.any { it.host == h && it.ok } } }
+                ?: ordered.firstOrNull()
+            if (best != null) {
+                cachedHost = best
+                settings.audiusHost = best
+            }
+            best
         }
-        val ordered = SonoraLogic.orderHosts(hosts, synchronized(measured) { measured.toList() })
-        val best = ordered.firstOrNull { h -> synchronized(measured) { measured.any { it.host == h && it.ok } } }
-            ?: ordered.firstOrNull()
-        if (best != null) {
-            cachedHost = best
-            settings.audiusHost = best
-        }
-        return best
     }
 
     /**
@@ -161,15 +168,17 @@ class AudiusSource(private val settings: SettingsStore) : MusicSource {
         val data = root.optJSONArray("data") ?: return@withContext emptyList()
         val playlist = data.optJSONObject(0) ?: return@withContext emptyList()
         val contents = playlist.optJSONArray("playlist_contents") ?: return@withContext emptyList()
-        val out = ArrayList<AudioTrack>()
-        for (i in 0 until minOf(contents.length(), 30)) {
-            val entry = contents.optJSONObject(i) ?: continue
-            val trackId = entry.optString("track_id")
-            if (trackId.isBlank()) continue
-            val trackRoot = getJson("/v1/tracks/$trackId?app_name=${appName()}")
-            trackRoot?.optJSONObject("data")?.let { mapTrack(it)?.let { t -> out += t } }
+        val ids = (0 until minOf(contents.length(), 30)).mapNotNull { i ->
+            contents.optJSONObject(i)?.optString("track_id")?.takeIf { it.isNotBlank() }
         }
-        out
+        kotlinx.coroutines.supervisorScope {
+            ids.map { trackId ->
+                kotlinx.coroutines.async {
+                    val trackRoot = getJson("/v1/tracks/$trackId?app_name=${appName()}")
+                    trackRoot?.optJSONObject("data")?.let { mapTrack(it) }
+                }
+            }.mapNotNull { it.await() }
+        }
     }
 
     override suspend fun getTrending(): List<AudioTrack> = withContext(Dispatchers.IO) {

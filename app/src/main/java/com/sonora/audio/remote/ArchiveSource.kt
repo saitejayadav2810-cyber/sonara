@@ -69,9 +69,12 @@ class ArchiveSource : MusicSource {
             return@withContext it
         }
         val results = runSearch(query.trim())
-        cacheMutex.withLock { searchCache[key] = results }
+        val err = lastError
+        if (err == null) {
+            cacheMutex.withLock { searchCache[key] = results }
+        }
         // v1.1.9: snapshot THIS call's outcome for search status lines.
-        lastSearchError = lastError
+        lastSearchError = err
         results
     }
 

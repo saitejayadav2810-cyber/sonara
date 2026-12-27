@@ -160,7 +160,7 @@ object DspRuntime {
     fun setRoute(route: String) { _route.value = route }
     fun setBitPerfectActive(active: Boolean) { _bitPerfectActive.value = active }
 
-    fun bump() { _revision.value += 1 }
+    fun bump() { synchronized(this) { _revision.value += 1 } }
 
     /** Loads persisted EQ state (called once at app start). */
     fun loadFrom(settings: SettingsStore) {

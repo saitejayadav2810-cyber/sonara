@@ -43,6 +43,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.sync.withLock
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -264,7 +265,9 @@ private fun MainActivity.SonoraRoot(container: AppContainer) {
 
     // v1.1.9 (AUDIT P1-8): payload URIs already persisted this
     // session — a persist pass only writes payloads that changed.
-    val savedPayloadUris = remember { mutableMapOf<String, String>() }
+    var searchTrendingJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val savedPayloadUris = remember { java.util.concurrent.ConcurrentHashMap<String, String>() }
+    val persistMutex = remember { kotlinx.coroutines.sync.Mutex() }
 
     // Queue persistence: save on track change / queue change, plus a
     // throttled position save every 5s while the app is alive (spec).
@@ -278,18 +281,20 @@ private fun MainActivity.SonoraRoot(container: AppContainer) {
         val pos = controller.currentPositionMs()
         val explicitClear = q.isEmpty() && controller.consumeQueueCleared()
         scope.launch(Dispatchers.IO) {
-            if (q.isEmpty()) {
-                if (explicitClear) {
-                    store.clearQueue()
-                    savedPayloadUris.clear()
+            persistMutex.withLock {
+                if (q.isEmpty()) {
+                    if (explicitClear) {
+                        store.clearQueue()
+                        savedPayloadUris.clear()
+                    }
+                    return@withLock
                 }
-                return@launch
-            }
-            store.saveQueue(SonoraLogic.serializeQueue(q.map { it.id }, idx, pos))
-            val toSave = q.filter { savedPayloadUris[it.id] != it.mediaUri }
-            if (toSave.isNotEmpty()) {
-                store.saveTrackPayloads(toSave)
-                toSave.forEach { savedPayloadUris[it.id] = it.mediaUri }
+                store.saveQueue(SonoraLogic.serializeQueue(q.map { it.id }, idx, pos))
+                val toSave = q.filter { savedPayloadUris[it.id] != it.mediaUri }
+                if (toSave.isNotEmpty()) {
+                    store.saveTrackPayloads(toSave)
+                    toSave.forEach { savedPayloadUris[it.id] = it.mediaUri }
+                }
             }
         }
     }
@@ -385,7 +390,7 @@ private fun MainActivity.SonoraRoot(container: AppContainer) {
     // song is the saved one, not a positional neighbour.
     var restoreAttempted by remember { mutableStateOf(false) }
     val connectedGen by controller.connectedGeneration.collectAsState()
-    LaunchedEffect(connectedGen, allTracks) {
+    LaunchedEffect(connectedGen, allTracks, scanning) {
         if (restoreAttempted || connectedGen == 0) return@LaunchedEffect
         if (controller.queue.value.isNotEmpty()) {
             restoreAttempted = true
@@ -398,6 +403,7 @@ private fun MainActivity.SonoraRoot(container: AppContainer) {
             restoreAttempted = true
             return@LaunchedEffect
         }
+        if (allTracks.isEmpty() && scanning) return@LaunchedEffect
         restoreAttempted = true
         val byId = allTracks.associateBy { it.id }
         val resolved = withContext(Dispatchers.IO) {

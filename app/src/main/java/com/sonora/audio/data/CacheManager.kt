@@ -397,14 +397,16 @@ class CacheManager(
                                 if (pct != lastPct) {
                                     lastPct = pct
                                     _progress.value = _progress.value + (track.id to pct)
-                                    store.upsertCached(
-                                        CachedTrackInfo(
-                                            trackId = track.id, localPath = target,
-                                            sizeBytes = readTotal, format = track.codecLabel,
-                                            status = CachedTrackInfo.STATUS_DOWNLOADING,
-                                            progress = pct, cachedAt = System.currentTimeMillis(),
-                                        ),
-                                    )
+                                    if (pct % 10 == 0 || pct == 100) {
+                                        store.upsertCached(
+                                            CachedTrackInfo(
+                                                trackId = track.id, localPath = target,
+                                                sizeBytes = readTotal, format = track.codecLabel,
+                                                status = CachedTrackInfo.STATUS_DOWNLOADING,
+                                                progress = pct, cachedAt = System.currentTimeMillis(),
+                                            ),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -426,13 +428,15 @@ class CacheManager(
             DiagLog.log("cache", "Downloaded to Music/Sonora: ${track.title} ($finalSize bytes)")
         } catch (t: Throwable) {
             deleteStored(target)
-            store.upsertCached(
-                CachedTrackInfo(
-                    trackId = track.id, localPath = target, format = track.codecLabel,
-                    status = CachedTrackInfo.STATUS_FAILED, progress = 0,
-                    cachedAt = System.currentTimeMillis(),
-                ),
-            )
+            if (!cancelledStarts.contains(track.id)) {
+                store.upsertCached(
+                    CachedTrackInfo(
+                        trackId = track.id, localPath = target, format = track.codecLabel,
+                        status = CachedTrackInfo.STATUS_FAILED, progress = 0,
+                        cachedAt = System.currentTimeMillis(),
+                    ),
+                )
+            }
             DiagLog.log("cache", "Failed: ${track.title} — ${t.message}")
         } finally {
             activeCalls.remove(track.id)
@@ -443,8 +447,10 @@ class CacheManager(
     }
 
     fun cancel(trackId: String) {
+        if (pendingStarts.contains(trackId) || activeCalls.containsKey(trackId)) {
+            cancelledStarts.add(trackId)
+        }
         activeCalls[trackId]?.cancel()
-        if (pendingStarts.contains(trackId)) cancelledStarts.add(trackId)
     }
 
     fun remove(trackId: String) {
@@ -463,9 +469,10 @@ class CacheManager(
             .sumOf { storedSize(it) }
 
     fun clearAll() {
+        cancelledStarts.addAll(pendingStarts)
+        cancelledStarts.addAll(activeCalls.keys)
         activeCalls.values.forEach { it.cancel() }
         activeCalls.clear()
-        cancelledStarts.addAll(pendingStarts)
         store.cachedTracks().forEach { deleteStored(it.localPath) }
         legacyDir.listFiles()?.forEach { it.delete() }
         store.clearCached()

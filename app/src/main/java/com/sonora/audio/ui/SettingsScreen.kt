@@ -90,65 +90,75 @@ fun SettingsScreen(
     var showLicenses by remember { mutableStateOf(false) }
 
     // ---- SAF backup export/import ----
+    val ioScope = rememberCoroutineScope()
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri: Uri? ->
         if (uri != null) {
-            val data = BackupLogic.BackupData(
-                playlists = ui.store.playlists().map { p ->
-                    BackupLogic.BackupPlaylist(p.name, ui.store.playlistTrackIds(p.id))
-                },
-                favoriteIds = ui.store.favoriteIds().toList(),
-                eqPresets = ui.store.customEqPresets(),
-                currentEq = EqPreset(
-                    name = settings.eqPresetName,
-                    bandGainsDb = DspRuntime.bandGains.toList(),
-                    preampDb = DspRuntime.preampDb,
-                    bassBoost = DspRuntime.bassBoostPct,
-                    virtualizer = DspRuntime.virtualizerPct,
-                ),
-            )
-            val ok = try {
-                context.contentResolver.openOutputStream(uri)?.use {
-                    it.write(BackupLogic.buildBackup(data).toByteArray(Charsets.UTF_8))
+            ioScope.launch {
+                val msg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val data = BackupLogic.BackupData(
+                        playlists = ui.store.playlists().map { p ->
+                            BackupLogic.BackupPlaylist(p.name, ui.store.playlistTrackIds(p.id))
+                        },
+                        favoriteIds = ui.store.favoriteIds().toList(),
+                        eqPresets = ui.store.customEqPresets(),
+                        currentEq = EqPreset(
+                            name = settings.eqPresetName,
+                            bandGainsDb = DspRuntime.bandGains.toList(),
+                            preampDb = DspRuntime.preampDb,
+                            bassBoost = DspRuntime.bassBoostPct,
+                            virtualizer = DspRuntime.virtualizerPct,
+                        ),
+                    )
+                    val ok = try {
+                        context.contentResolver.openOutputStream(uri)?.use {
+                            it.write(BackupLogic.buildBackup(data).toByteArray(Charsets.UTF_8))
+                        }
+                        true
+                    } catch (_: Throwable) { false }
+                    if (ok) "Backup exported" else "Export failed"
                 }
-                true
-            } catch (_: Throwable) { false }
-            backupMsg = if (ok) "Backup exported" else "Export failed"
-            DiagLog.log("backup", backupMsg!!)
+                backupMsg = msg
+                DiagLog.log("backup", msg)
+            }
         }
     }
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
         if (uri != null) {
-            val text = try {
-                context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
-            } catch (_: Throwable) { null }
-            val data = text?.let { BackupLogic.parseBackup(it) }
-            if (data == null) {
-                backupMsg = "That file is not a Sonora backup"
-            } else {
-                val existingNames = ui.store.playlists().map { it.name.lowercase() }.toMutableSet()
-                var addedPlaylists = 0
-                data.playlists.forEach { p ->
-                    if (p.name.lowercase() !in existingNames) {
-                        val id = ui.store.createPlaylist(p.name)
-                        // Track ids resolve against local scan + saved payloads at playback time.
-                        p.trackIds.forEach { tid ->
-                            ui.resolve(listOf(tid)).firstOrNull()?.let { ui.store.addToPlaylist(id, it) }
-                                ?: ui.store.trackPayload(tid)?.let { ui.store.addToPlaylist(id, it) }
+            ioScope.launch {
+                val msg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val text = try {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
+                    } catch (_: Throwable) { null }
+                    val data = text?.let { BackupLogic.parseBackup(it) }
+                    if (data == null) {
+                        "That file is not a Sonora backup"
+                    } else {
+                        val existingNames = ui.store.playlists().map { it.name.lowercase() }.toMutableSet()
+                        var addedPlaylists = 0
+                        data.playlists.forEach { p ->
+                            if (p.name.lowercase() !in existingNames) {
+                                val id = ui.store.createPlaylist(p.name)
+                                p.trackIds.forEach { tid ->
+                                    ui.resolve(listOf(tid)).firstOrNull()?.let { ui.store.addToPlaylist(id, it) }
+                                        ?: ui.store.trackPayload(tid)?.let { ui.store.addToPlaylist(id, it) }
+                                }
+                                existingNames += p.name.lowercase()
+                                addedPlaylists++
+                            }
                         }
-                        existingNames += p.name.lowercase()
-                        addedPlaylists++
+                        data.favoriteIds.forEach { ui.store.setFavoriteById(it, true) }
+                        data.eqPresets.forEach { ui.store.saveCustomEqPreset(it) }
+                        data.currentEq?.let { DspRuntime.applyPreset(it, settings) }
+                        "Imported: $addedPlaylists playlist(s), ${data.favoriteIds.size} favorite(s), " +
+                            "${data.eqPresets.size} EQ preset(s)"
                     }
                 }
-                data.favoriteIds.forEach { ui.store.setFavoriteById(it, true) }
-                data.eqPresets.forEach { ui.store.saveCustomEqPreset(it) }
-                data.currentEq?.let { DspRuntime.applyPreset(it, settings) }
-                backupMsg = "Imported: $addedPlaylists playlist(s), ${data.favoriteIds.size} favorite(s), " +
-                    "${data.eqPresets.size} EQ preset(s)"
-                DiagLog.log("backup", backupMsg!!)
+                backupMsg = msg
+                DiagLog.log("backup", msg)
                 bump()
             }
         }
@@ -157,21 +167,26 @@ fun SettingsScreen(
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
         if (uri != null) {
-            val text = try {
-                context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
-            } catch (_: Throwable) { null }
-            val profile = text?.let { DspLogic.parseAutoEq(it) }
-            backupMsg = if (profile != null && profile.filtersParsed > 0) {
-                DspRuntime.bandGains = profile.bandGainsDb
-                DspRuntime.preampDb = profile.preampDb.toFloat().coerceIn(-12f, 12f)
-                DspRuntime.eqEnabled = true
-                settings.eqPresetName = "AutoEq import"
-                DspRuntime.persist(settings)
-                "AutoEq imported: ${profile.filtersParsed} filter(s)"
-            } else {
-                "No EQ filters found in that file"
+            ioScope.launch {
+                val msg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val text = try {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
+                    } catch (_: Throwable) { null }
+                    val profile = text?.let { DspLogic.parseAutoEq(it) }
+                    if (profile != null && profile.filtersParsed > 0) {
+                        DspRuntime.bandGains = profile.bandGainsDb
+                        DspRuntime.preampDb = profile.preampDb.toFloat().coerceIn(-12f, 12f)
+                        DspRuntime.eqEnabled = true
+                        settings.eqPresetName = "AutoEq import"
+                        DspRuntime.persist(settings)
+                        "AutoEq imported: ${profile.filtersParsed} filter(s)"
+                    } else {
+                        "No EQ filters found in that file"
+                    }
+                }
+                backupMsg = msg
+                bump()
             }
-            bump()
         }
     }
 
@@ -900,8 +915,11 @@ fun SettingsScreen(
         item { PlaybackSelfTest(ui) }
         item {
             // v1.1.31: playback timeline — most recent songs played.
-            val recentIds = remember(refresh) { ui.store.recentTrackIds(10) }
-            val recent = ui.resolve(recentIds)
+            val recent by produceState<List<AudioTrack>>(emptyList(), refresh) {
+                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    ui.resolve(ui.store.recentTrackIds(10))
+                }
+            }
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Text("Playback timeline", color = So.Text)
                 if (recent.isEmpty()) {
@@ -955,7 +973,11 @@ fun SettingsScreen(
     }
 
     if (showLog) {
-        val logText = remember(refresh) { DiagLog.text() }
+        val logText by produceState("", showLog, refresh) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                DiagLog.text()
+            }
+        }
         // v1.1.9 (UI sweep): themed like every other dialog — So
         // surface/title/text, actions in So.Accent (Clear log stays
         // So.Error: it is destructive).

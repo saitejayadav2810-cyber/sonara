@@ -151,6 +151,8 @@ fun HearingTestScreen(ui: SonoraUi, onBack: () -> Unit) {
         onBack()
     }
 
+    androidx.activity.compose.BackHandler(enabled = true) { discardAndBack() }
+
     Column(
         Modifier.fillMaxSize()
             .background(So.Background)

@@ -262,23 +262,25 @@ class SaavnSource(private val settings: SettingsStore) : MusicSource {
      */
     suspend fun playlistsBroad(
         language: SonoraLogic.SuggestionLanguage = SonoraLogic.DEFAULT_SUGGESTION_LANGUAGE,
-    ): List<AlbumInfo> = coroutineScope {
-        val perQuery = SonoraLogic.playlistQueriesFor(language).map { q ->
-            async {
-                runCatching { playlists(q) }.getOrDefault(emptyList())
-            }
-        }.awaitAll()
-        perQuery.flatten().distinctBy { it.key }
+    ): List<AlbumInfo> = withContext(Dispatchers.IO) {
+        coroutineScope {
+            val perQuery = SonoraLogic.playlistQueriesFor(language).map { q ->
+                async {
+                    runCatching { playlists(q) }.getOrDefault(emptyList())
+                }
+            }.awaitAll()
+            perQuery.flatten().distinctBy { it.key }
+        }
     }
 
     /** Real song count from album detail (songs array / count fields). */
-    suspend fun albumSongCount(rawId: String): Int {
+    suspend fun albumSongCount(rawId: String): Int = withContext(Dispatchers.IO) {
         val root = getJson("/api/albums?id=$rawId", "/api/albums/$rawId")
-            ?: return 0
+            ?: return@withContext 0
         val songs = DtoMappers.saavnDetailSongs(root)
-        if (songs.isNotEmpty()) return songs.size
+        if (songs.isNotEmpty()) return@withContext songs.size
         val data = root.optJSONObject("data")
-        return if (data != null) DtoMappers.saavnSongCount(data) else 0
+        if (data != null) DtoMappers.saavnSongCount(data) else 0
     }
 
     /** Song search with explicit limit (Movies song-first fetch). */
@@ -300,20 +302,22 @@ class SaavnSource(private val settings: SettingsStore) : MusicSource {
     suspend fun movieSongs(
         language: SonoraLogic.SuggestionLanguage,
         currentYear: Int,
-    ): List<AudioTrack> = coroutineScope {
-        val chart = async {
-            runCatching { chartTracks(language) }.getOrDefault(emptyList())
+    ): List<AudioTrack> = withContext(Dispatchers.IO) {
+        coroutineScope {
+            val chart = async {
+                runCatching { chartTracks(language) }.getOrDefault(emptyList())
+            }
+            val perQuery = SonoraLogic.movieSongQueriesFor(language, currentYear)
+                .map { q ->
+                    async {
+                        runCatching { searchSongs(q, 50) }
+                            .getOrDefault(emptyList())
+                    }
+                }.awaitAll()
+            val all = chart.await() + perQuery.flatten()
+            DiagLog.log("saavn", "movieSongs: ${all.size} songs fetched")
+            all
         }
-        val perQuery = SonoraLogic.movieSongQueriesFor(language, currentYear)
-            .map { q ->
-                async {
-                    runCatching { searchSongs(q, 50) }
-                        .getOrDefault(emptyList())
-                }
-            }.awaitAll()
-        val all = chart.await() + perQuery.flatten()
-        DiagLog.log("saavn", "movieSongs: ${all.size} songs fetched")
-        all
     }
 
     /**
@@ -326,25 +330,27 @@ class SaavnSource(private val settings: SettingsStore) : MusicSource {
      */
     suspend fun chartTracks(
         language: SonoraLogic.SuggestionLanguage,
-    ): List<AudioTrack> = coroutineScope {
-        val found = SonoraLogic.chartQueriesFor(language).map { q ->
-            async { runCatching { playlists(q) }.getOrDefault(emptyList()) }
-        }.awaitAll().flatten()
-            .filter { SonoraLogic.isChartPlaylistName(it.name) }
-            .distinctBy { it.key }
-            .take(3)
-        if (found.isEmpty()) return@coroutineScope emptyList()
-        DiagLog.log(
-            "saavn",
-            "chart playlists: " + found.joinToString { it.name },
-        )
-        found.map { playlist ->
-            async {
-                runCatching {
-                    playlistTracks(playlist.key.removePrefix("saavn_playlist_"))
-                }.getOrDefault(emptyList())
-            }
-        }.awaitAll().flatten()
+    ): List<AudioTrack> = withContext(Dispatchers.IO) {
+        coroutineScope {
+            val found = SonoraLogic.chartQueriesFor(language).map { q ->
+                async { runCatching { playlists(q) }.getOrDefault(emptyList()) }
+            }.awaitAll().flatten()
+                .filter { SonoraLogic.isChartPlaylistName(it.name) }
+                .distinctBy { it.key }
+                .take(3)
+            if (found.isEmpty()) return@coroutineScope emptyList()
+            DiagLog.log(
+                "saavn",
+                "chart playlists: " + found.joinToString { it.name },
+            )
+            found.map { playlist ->
+                async {
+                    runCatching {
+                        playlistTracks(playlist.key.removePrefix("saavn_playlist_"))
+                    }.getOrDefault(emptyList())
+                }
+            }.awaitAll().flatten()
+        }
     }
 
     override suspend fun getArtists(query: String): List<ArtistInfo> = withContext(Dispatchers.IO) {

@@ -90,10 +90,11 @@ class PlaybackService : MediaSessionService() {
         // currently holds; nothing has streamed yet this process).
         if (settings.cacheWipePending && settings.clearCacheOnClose) {
             DiagLog.log("cache", "clear-on-close: completing interrupted wipe from previous close")
-            sharedStreamCache(this, settings.streamCacheLimitMb)
-            kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
-                clearCachesOnClose().join()
+            val streamDir = File(cacheDir, "stream_cache")
+            if (streamDir.exists()) {
+                streamDir.renameTo(File(cacheDir, "stream_cache_old_${System.currentTimeMillis()}"))
             }
+            clearCachesOnClose()
         }
         DspRuntime.loadFrom(settings)
 

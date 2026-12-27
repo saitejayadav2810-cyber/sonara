@@ -570,15 +570,15 @@ class MusicRepository(
      * rejected. Counts: grouped unique songs, raised to the full
      * album-detail count when the seed album is fetchable.
      */
-    suspend fun movies(): List<AlbumInfo> {
-        if (settings.offlineOnly || !settings.sourceSaavn) return emptyList()
+    suspend fun movies(): List<AlbumInfo> = withContext(Dispatchers.IO) {
+        if (settings.offlineOnly || !settings.sourceSaavn) return@withContext emptyList()
         val language = suggestionLanguage
         val year = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
         val songs = runCatching {
             withTimeoutOrNull(45_000) { saavn.movieSongs(language, year) }
                 ?: emptyList()
         }.getOrDefault(emptyList())
-        if (songs.isEmpty()) return emptyList()
+        if (songs.isEmpty()) return@withContext emptyList()
         val groups = SonoraLogic.groupMovieSongs(
             stampStreamUrls(songs), language.label,
         )
@@ -612,7 +612,7 @@ class MusicRepository(
                 "${out.count { !it.isPrivate }} movies, " +
                 "${out.count { it.isPrivate }} private",
         )
-        return out
+        out
     }
 
     /** Full song list behind a grouped movie/private card. */
@@ -655,8 +655,8 @@ class MusicRepository(
      * suggestion language (Telugu = the pre-v1.1.18 queries,
      * byte-identical).
      */
-    suspend fun teluguMoviePlaylists(): List<AlbumInfo> {
-        if (settings.offlineOnly) return emptyList()
+    suspend fun teluguMoviePlaylists(): List<AlbumInfo> = withContext(Dispatchers.IO) {
+        if (settings.offlineOnly) return@withContext emptyList()
         val language = suggestionLanguage
         // v1.1.9: widened at the user's order — the Saavn side now
         // runs the broad multi-query fetch (SaavnSource.PLAYLIST_QUERIES),
@@ -685,7 +685,7 @@ class MusicRepository(
             }.getOrDefault(emptyList())
         } else emptyList()
         // Saavn leads (up to 22 slots), then Archive/Audius fill to 30.
-        return (saavnList.take(22) + archiveList.take(12) + audiusList)
+        (saavnList.take(22) + archiveList.take(12) + audiusList)
             .distinctBy { it.key }
             .distinctBy { it.name.trim().lowercase() }
             .take(30)
@@ -701,12 +701,12 @@ class MusicRepository(
      * mood that claims it. Moods with no surviving playlists are
      * omitted from the map, so the UI never shows an empty mood.
      */
-    suspend fun moodPlaylists(): Map<String, List<AlbumInfo>> {
-        if (settings.offlineOnly || !settings.sourceSaavn) return emptyMap()
+    suspend fun moodPlaylists(): Map<String, List<AlbumInfo>> = withContext(Dispatchers.IO) {
+        if (settings.offlineOnly || !settings.sourceSaavn) return@withContext emptyMap()
         // v1.1.18 (D): every mood query is re-templated with the
         // suggestion language.
         val language = suggestionLanguage
-        return supervisorScope {
+        supervisorScope {
             val deferred = SonoraLogic.MOODS.map { mood ->
                 async {
                     mood.key to runCatching {
@@ -749,13 +749,13 @@ class MusicRepository(
      * both an era and a type. Categories with no surviving playlists
      * are omitted from the map, so no empty category ever renders.
      */
-    suspend fun categoryPlaylists(): Map<String, List<AlbumInfo>> {
-        if (settings.offlineOnly || !settings.sourceSaavn) return emptyMap()
+    suspend fun categoryPlaylists(): Map<String, List<AlbumInfo>> = withContext(Dispatchers.IO) {
+        if (settings.offlineOnly || !settings.sourceSaavn) return@withContext emptyMap()
         // v1.1.18 (D): every category query is re-templated with
         // the suggestion language; categories that return zero for
         // the language are omitted below, as before.
         val language = suggestionLanguage
-        return supervisorScope {
+        supervisorScope {
             val deferred = SonoraLogic.PLAYLIST_CATEGORIES.map { category ->
                 async {
                     category.key to runCatching {
@@ -795,9 +795,9 @@ class MusicRepository(
     suspend fun trendingCarousel(
         sourceType: String,
         recentIds: Set<String> = emptySet(),
-    ): List<AudioTrack> {
-        if (sourceType != SourceTypes.SAAVN) return trending(sourceType)
-        if (settings.offlineOnly) return emptyList()
+    ): List<AudioTrack> = withContext(Dispatchers.IO) {
+        if (sourceType != SourceTypes.SAAVN) return@withContext trending(sourceType)
+        if (settings.offlineOnly) return@withContext emptyList()
         // v1.1.18 (D): the carousel follows the suggestion language.
         // v1.1.32: rotated queries + seeded order rotation with
         // recently played demotion, so the sequence changes every
@@ -806,7 +806,7 @@ class MusicRepository(
         val seed = trendingSeed()
         val rotation = (seed % 16).toInt()
         val year = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
-        return supervisorScope {
+        supervisorScope {
             // v1.1.34: realtime chart hits first (editorial chart
             // playlists), strict freshness, rotation within fresh.
             val chart = async {

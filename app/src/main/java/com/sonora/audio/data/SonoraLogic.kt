@@ -1626,6 +1626,28 @@ object SonoraLogic {
         return cleaned + privateGroups
     }
 
+    /**
+     * v1.1.41 count-match fix (user 27 Dec 2026: card says
+     * "1 song", opening the movie shows more): the card count and
+     * the detail list must be the SAME merged list. Album-detail
+     * tracks join the group only when they belong to this movie
+     * (From-title/album classify to it, or album is named for it);
+     * fingerprint dedupe removes variants. Card trackCount is set
+     * to this list's size and the detail page shows this list.
+     */
+    fun mergeMovieDetail(
+        grouped: List<AudioTrack>,
+        detail: List<AudioTrack>,
+        movieName: String,
+    ): List<AudioTrack> {
+        val key = movieNameKey(movieName)
+        val mine = detail.filter { t ->
+            movieNameKey(t.album) == key ||
+                classifySongMovie(t)?.let { movieNameKey(it) == key } == true
+        }
+        return dedupeSongs(grouped + mine)
+    }
+
     /** True when a card may show: real count, not a compilation. */
     fun isRealMovieTitle(name: String): Boolean {
         val n = name.trim().lowercase()

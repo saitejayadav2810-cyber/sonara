@@ -1830,6 +1830,9 @@ newer one may need an uninstall first, which clears app data.
   album and year now come only from tracks whose album belongs to that
   movie; compilation artwork is never used (neutral placeholder
   instead), and a poster shared by 3+ movies is stripped.
+- **Card count equals songs inside:** the seed album's tracks are
+  merged into the group up front and the card count is that merged
+  list's size — no more "1 song" cards opening to many songs.
 - **Correct year and count:** year is the most common year among the
   movie's own tracks (never a compilation re-release year); counts are
   no longer raised from a compilation album's size.

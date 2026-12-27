@@ -3540,6 +3540,27 @@ class SonoraLogicTest {
         assertTrue(groups.all { it.card.artworkUri == null })
     }
 
+    @Test fun movieCount_cardEqualsDetailMergedList() {
+        // Card grouped 1 song; album detail holds 3 (one variant
+        // duplicate, one other-movie song). Merged detail = 3 and
+        // the card count is set to that same size.
+        val grouped = listOf(
+            movieSong("1", "Song A (From \"Peddi\")", "Peddi"),
+        )
+        val detail = listOf(
+            movieSong("1b", "Song A (From \"Peddi\")", "Peddi",
+                durationMs = 200_500),
+            movieSong("2", "Song B (From \"Peddi\")", "Peddi",
+                durationMs = 220_000),
+            movieSong("3", "Song C", "Peddi", durationMs = 240_000),
+            movieSong("4", "Other (From \"Dacoit\")", "Dacoit",
+                durationMs = 260_000),
+        )
+        val merged = SonoraLogic.mergeMovieDetail(grouped, detail, "Peddi")
+        assertEquals(3, merged.size)
+        assertTrue(merged.none { it.title.contains("Dacoit") })
+    }
+
     @Test fun movieNormalize_entitiesAndSuffixes() {
         assertEquals("The Paradise", SonoraLogic.normalizeMovieName("The Paradise (Telugu)"))
         assertEquals("Peddi", SonoraLogic.normalizeMovieName("Peddi - Telugu"))

@@ -588,25 +588,37 @@ class MusicRepository(
         val freshKeys = groups.map { it.card.key }.toSet()
         groups.forEach { movieGroupSongs[it.card.key] = it.songs }
         movieGroupSongs.keys.retainAll(freshKeys)
-        // Raise counts from album detail where a seed album is
-        // known (concurrent, bounded to top 20 newest, failure-isolated).
+        // v1.1.41 count-match: fetch the seed album's real tracks
+        // now, merge them into the group, and set the card count
+        // to the merged list size — the exact list the detail
+        // page shows. (Before: count was the grouped size or the
+        // album size, detail merged both plus a search, so a
+        // "1 song" card opened to many songs.)
         val cards = supervisorScope {
-            groups.take(20).map { group ->
+            groups.map { group ->
                 async {
                     val seed = group.card.seedAlbumKey
                         .removePrefix("saavn_album_")
-                    if (seed.isBlank()) group.card
-                    else {
-                        val detail = withTimeoutOrNull(4_000) {
-                            runCatching { saavn.albumSongCount(seed) }
-                                .getOrDefault(0)
-                        } ?: 0
-                        if (detail > group.card.trackCount) {
-                            group.card.copy(trackCount = detail)
-                        } else group.card
+                    if (seed.isBlank() || group.card.isPrivate) {
+                        group.card.copy(
+                            trackCount = maxOf(1, group.songs.size),
+                        )
+                    } else {
+                        val detail = withTimeoutOrNull(6_000) {
+                            runCatching { saavn.albumTracks(seed) }
+                                .getOrDefault(emptyList())
+                        } ?: emptyList()
+                        val merged = SonoraLogic.mergeMovieDetail(
+                            group.songs, stampStreamUrls(detail),
+                            group.card.name,
+                        )
+                        movieGroupSongs[group.card.key] = merged
+                        group.card.copy(
+                            trackCount = maxOf(1, merged.size),
+                        )
                     }
                 }
-            }.map { it.await() } + groups.drop(20).map { it.card }
+            }.map { it.await() }
         }
         val out = SonoraLogic.cleanMovies(cards)
         DiagLog.log(
@@ -618,9 +630,16 @@ class MusicRepository(
         out
     }
 
-    /** Full song list behind a grouped movie/private card. */
+    /**
+     * Full song list behind a grouped movie/private card.
+     * v1.1.41: this is the same merged list the card count was
+     * computed from in movies() — no extra search expansion, so
+     * count and detail always match. Only a cold cache (grouped
+     * songs lost) falls back to seed-album detail / search.
+     */
     private suspend fun movieCardTracks(album: AlbumInfo): List<AudioTrack> {
         val grouped = movieGroupSongs[album.key].orEmpty()
+        if (grouped.isNotEmpty()) return grouped
         val seed = album.seedAlbumKey.removePrefix("saavn_album_")
         if (seed.isNotBlank()) {
             val detail = withTimeoutOrNull(30_000) {
@@ -628,26 +647,20 @@ class MusicRepository(
                     .getOrDefault(emptyList())
             } ?: emptyList()
             if (detail.isNotEmpty()) {
-                // Album detail may be a single-song album while the
-                // group holds more of the movie's songs — merge.
-                return SonoraLogic.dedupeSongs(detail + grouped)
+                return SonoraLogic.mergeMovieDetail(
+                    grouped, stampStreamUrls(detail), album.name,
+                )
             }
         }
         if (album.isPrivate) return grouped
-        // No usable album detail: grouped songs + movie-name song
-        // search, filtered to songs classifying to this movie.
         val found = withTimeoutOrNull(25_000) {
             runCatching {
                 saavn.searchSongs("${album.name} ${album.language} songs", 50)
             }.getOrDefault(emptyList())
         } ?: emptyList()
-        val mine = found.filter {
-            SonoraLogic.classifySongMovie(it)?.let { m ->
-                SonoraLogic.movieNameKey(m) ==
-                    SonoraLogic.movieNameKey(album.name)
-            } == true
-        }
-        return SonoraLogic.dedupeSongs(grouped + mine)
+        return SonoraLogic.mergeMovieDetail(
+            grouped, stampStreamUrls(found), album.name,
+        )
     }
 
     /**

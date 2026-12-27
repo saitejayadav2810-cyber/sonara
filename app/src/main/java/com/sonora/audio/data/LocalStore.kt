@@ -15,7 +15,7 @@ import org.json.JSONObject
  * JSON payloads so favorites/playlists/queue survive restarts.
  */
 class LocalStore private constructor(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "sonora.db", null, 3) {
+    SQLiteOpenHelper(context.applicationContext, "sonora.db", null, 4) {
 
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
@@ -35,6 +35,7 @@ class LocalStore private constructor(context: Context) :
         db.execSQL("CREATE TABLE track_payloads(track_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
         createV2Tables(db)
         createV3Indexes(db)
+        createV4Tables(db)
     }
 
     private fun createV2Tables(db: SQLiteDatabase) {
@@ -55,9 +56,16 @@ class LocalStore private constructor(context: Context) :
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_playlist_tracks_pid ON playlist_tracks(playlist_id, position)")
     }
 
+    private fun createV4Tables(db: SQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS feed_cache(cache_key TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER NOT NULL)"
+        )
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
         if (old < 2) createV2Tables(db)
         if (old < 3) createV3Indexes(db)
+        if (old < 4) createV4Tables(db)
     }
 
     // ---------- track payloads (remote tracks + safety net) ----------
@@ -442,6 +450,134 @@ class LocalStore private constructor(context: Context) :
     fun clearCached() {
         writableDatabase.delete("cached_tracks", null, null)
     }
+
+    // ---------- persistent home/movies feed cache ----------
+
+    fun getFeedCache(key: String): Pair<String, Long>? {
+        readableDatabase.query(
+            "feed_cache", arrayOf("payload", "updated_at"), "cache_key=? LIMIT 1",
+            arrayOf(key), null, null, null,
+        ).use { c ->
+            if (!c.moveToFirst()) return null
+            return c.getString(0) to c.getLong(1)
+        }
+    }
+
+    fun saveFeedCache(key: String, payload: String, updatedAt: Long = System.currentTimeMillis()) {
+        val cv = ContentValues().apply {
+            put("cache_key", key)
+            put("payload", payload)
+            put("updated_at", updatedAt)
+        }
+        writableDatabase.insertWithOnConflict("feed_cache", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun clearFeedCache() {
+        writableDatabase.delete("feed_cache", null, null)
+    }
+
+    fun encodeAlbums(list: List<AlbumInfo>): String {
+        val arr = org.json.JSONArray()
+        for (a in list) {
+            arr.put(JSONObject().apply {
+                put("key", a.key)
+                put("name", a.name)
+                put("artist", a.artist)
+                put("artworkUri", a.artworkUri ?: JSONObject.NULL)
+                put("trackCount", a.trackCount)
+                put("sourceType", a.sourceType)
+                put("year", a.year)
+                put("language", a.language)
+                put("isPrivate", a.isPrivate)
+                put("seedAlbumKey", a.seedAlbumKey)
+            })
+        }
+        return arr.toString()
+    }
+
+    fun decodeAlbums(json: String): List<AlbumInfo>? = try {
+        val arr = org.json.JSONArray(json)
+        val out = ArrayList<AlbumInfo>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            out += AlbumInfo(
+                key = o.getString("key"),
+                name = o.optString("name"),
+                artist = o.optString("artist"),
+                artworkUri = if (o.isNull("artworkUri")) null else o.optString("artworkUri"),
+                trackCount = o.optInt("trackCount"),
+                sourceType = o.optString("sourceType", SourceTypes.SAAVN),
+                year = o.optInt("year"),
+                language = o.optString("language"),
+                isPrivate = o.optBoolean("isPrivate"),
+                seedAlbumKey = o.optString("seedAlbumKey"),
+            )
+        }
+        out
+    } catch (_: Throwable) { null }
+
+    fun encodeAlbumMap(map: Map<String, List<AlbumInfo>>): String {
+        val obj = JSONObject()
+        for ((k, v) in map) obj.put(k, org.json.JSONArray(encodeAlbums(v)))
+        return obj.toString()
+    }
+
+    fun decodeAlbumMap(json: String): Map<String, List<AlbumInfo>>? = try {
+        val obj = JSONObject(json)
+        val out = LinkedHashMap<String, List<AlbumInfo>>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val list = decodeAlbums(obj.getJSONArray(k).toString()) ?: emptyList()
+            out[k] = list
+        }
+        out
+    } catch (_: Throwable) { null }
+
+    fun encodeTracks(list: List<AudioTrack>): String {
+        val arr = org.json.JSONArray()
+        for (t in list) {
+            arr.put(JSONObject().apply {
+                put("id", t.id); put("sourceType", t.sourceType); put("title", t.title)
+                put("artist", t.artist); put("album", t.album); put("albumArtist", t.albumArtist)
+                put("durationMs", t.durationMs); put("mediaUri", t.mediaUri)
+                put("artworkUri", t.artworkUri ?: JSONObject.NULL)
+                put("mimeType", t.mimeType ?: JSONObject.NULL)
+                put("bitrateKbps", t.bitrateKbps); put("sampleRateHz", t.sampleRateHz)
+                put("bitDepth", t.bitDepth); put("dateAddedSec", t.dateAddedSec)
+                put("folderPath", t.folderPath)
+                put("attribution", t.attribution ?: JSONObject.NULL)
+                put("isCacheable", t.isCacheable); put("albumId", t.albumId)
+                put("albumKey", t.albumKey); put("hiResFlac", t.hiResFlac)
+                put("releaseYear", t.releaseYear)
+            })
+        }
+        return arr.toString()
+    }
+
+    fun decodeTracks(json: String): List<AudioTrack>? = try {
+        val arr = org.json.JSONArray(json)
+        val out = ArrayList<AudioTrack>(arr.length())
+        for (i in 0 until arr.length()) {
+            val j = arr.getJSONObject(i)
+            out += AudioTrack(
+                id = j.getString("id"), sourceType = j.optString("sourceType", SourceTypes.SAAVN),
+                title = j.optString("title"), artist = j.optString("artist"),
+                album = j.optString("album"), albumArtist = j.optString("albumArtist"),
+                durationMs = j.optLong("durationMs"), mediaUri = j.optString("mediaUri"),
+                artworkUri = if (j.isNull("artworkUri")) null else j.optString("artworkUri"),
+                mimeType = if (j.isNull("mimeType")) null else j.optString("mimeType"),
+                bitrateKbps = j.optInt("bitrateKbps"), sampleRateHz = j.optInt("sampleRateHz"),
+                bitDepth = j.optInt("bitDepth"), dateAddedSec = j.optLong("dateAddedSec"),
+                folderPath = j.optString("folderPath"),
+                attribution = if (j.isNull("attribution")) null else j.optString("attribution"),
+                isCacheable = j.optBoolean("isCacheable", true),
+                albumId = j.optLong("albumId"), albumKey = j.optString("albumKey"),
+                hiResFlac = j.optBoolean("hiResFlac"), releaseYear = j.optInt("releaseYear"),
+            )
+        }
+        out
+    } catch (_: Throwable) { null }
 
     companion object {
         @Volatile private var instance: LocalStore? = null

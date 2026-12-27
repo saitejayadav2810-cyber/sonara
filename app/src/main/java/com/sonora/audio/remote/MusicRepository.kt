@@ -586,15 +586,15 @@ class MusicRepository(
         groups.forEach { movieGroupSongs[it.card.key] = it.songs }
         movieGroupSongs.keys.retainAll(freshKeys)
         // Raise counts from album detail where a seed album is
-        // known (concurrent, bounded, failure-isolated).
+        // known (concurrent, bounded to top 20 newest, failure-isolated).
         val cards = supervisorScope {
-            groups.take(80).map { group ->
+            groups.take(20).map { group ->
                 async {
                     val seed = group.card.seedAlbumKey
                         .removePrefix("saavn_album_")
                     if (seed.isBlank()) group.card
                     else {
-                        val detail = withTimeoutOrNull(8_000) {
+                        val detail = withTimeoutOrNull(4_000) {
                             runCatching { saavn.albumSongCount(seed) }
                                 .getOrDefault(0)
                         } ?: 0
@@ -603,7 +603,7 @@ class MusicRepository(
                         } else group.card
                     }
                 }
-            }.map { it.await() } + groups.drop(80).map { it.card }
+            }.map { it.await() } + groups.drop(20).map { it.card }
         }
         val out = SonoraLogic.cleanMovies(cards)
         DiagLog.log(
